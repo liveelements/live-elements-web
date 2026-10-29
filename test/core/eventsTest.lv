@@ -1,6 +1,6 @@
 import live-testspec
 
-instance test Spec{
+instance eventsTest Spec{
     Scenario{
         name: 'timing test'
         run: (expect) => {

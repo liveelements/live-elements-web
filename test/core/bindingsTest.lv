@@ -1,6 +1,6 @@
 import live-testspec
 
-instance test Spec{
+instance bindingsTest Spec{
     Scenario{
         name: 'Nested Property Test'
         run: (expect) => {
