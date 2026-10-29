@@ -1,4 +1,4 @@
-import { ObjectType } from './types.mjs'
+import { AppliedType, ObjectType } from './types.mjs'
 
 /**
  * Serializes and deserializes values through registered codecs and value-class hooks.
@@ -48,17 +48,18 @@ export class TypeCodec {
         if (!type)
             return data
 
-        const cls = type.ctor ?? type.ref
+        const cls = type.ctor ?? type.head?.ctor
         const codec = TypeCodec.builtin.get(cls)
         if (codec?.fromJSON)
             return codec.fromJSON(data, type, typeLookup)
         if (typeof cls?.fromJSON === 'function')
             return cls.fromJSON(data, type, typeLookup)
-        const isObjectType = type instanceof ObjectType
-            || (typeof type?.isObject === 'function' && type.isObject())
-        if (isObjectType && data && typeof data === 'object' && !Array.isArray(data)) {
+        const fields = type instanceof ObjectType
+            ? type.fields
+            : type instanceof AppliedType && type.head instanceof ObjectType ? type.fields() : null
+        if (fields && data && typeof data === 'object' && !Array.isArray(data)) {
             const out = { ...data }
-            for (const [key, fieldType] of Object.entries(type.fields))
+            for (const [key, fieldType] of Object.entries(fields))
                 out[key] = TypeCodec.decode(data[key], fieldType, typeLookup)
             return out
         }
@@ -69,17 +70,17 @@ export class TypeCodec {
 TypeCodec.builtin = new Map([
     [Array, new TypeCodec({
         toJSON: (value) => value.map(TypeCodec.encode),
-        fromJSON: (data, type, typeLookup) => (data ?? []).map((item) => TypeCodec.decode(item, type.params[0], typeLookup))
+        fromJSON: (data, type, typeLookup) => (data ?? []).map((item) => TypeCodec.decode(item, type.args?.[0], typeLookup))
     })],
     [Set, new TypeCodec({
         toJSON: (value) => [...value].map(TypeCodec.encode),
-        fromJSON: (data, type, typeLookup) => new Set((data ?? []).map((item) => TypeCodec.decode(item, type.params[0], typeLookup)))
+        fromJSON: (data, type, typeLookup) => new Set((data ?? []).map((item) => TypeCodec.decode(item, type.args?.[0], typeLookup)))
     })],
     [Map, new TypeCodec({
         toJSON: (value) => [...value].map(([key, item]) => [TypeCodec.encode(key), TypeCodec.encode(item)]),
         fromJSON: (data, type, typeLookup) => new Map((data ?? []).map(([key, item]) => [
-            TypeCodec.decode(key, type.params[0], typeLookup),
-            TypeCodec.decode(item, type.params[1], typeLookup)
+            TypeCodec.decode(key, type.args?.[0], typeLookup),
+            TypeCodec.decode(item, type.args?.[1], typeLookup)
         ]))
     })],
     [Error, new TypeCodec({
@@ -100,6 +101,6 @@ TypeCodec.builtin = new Map([
         }
     })],
     [Promise, new TypeCodec({
-        fromJSON: (data, type, typeLookup) => TypeCodec.decode(data, type.params[0], typeLookup)
+        fromJSON: (data, type, typeLookup) => TypeCodec.decode(data, type.args?.[0], typeLookup)
     })]
 ])

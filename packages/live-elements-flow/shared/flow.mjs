@@ -1,6 +1,6 @@
 import { FunctionReference } from './function-reference.mjs'
 import { TypeCodec } from 'live-elements-core/type-codec.mjs'
-import { Type } from 'live-elements-core/types.mjs'
+import { ObjectType, Type } from 'live-elements-core/types.mjs'
 
 class FlowNode {
     constructor(kind, fields = {}) {
@@ -250,5 +250,6 @@ export class Flow {
 }
 
 Flow.meta = Object.freeze({
-    uri: 'live-elements-flow/shared/flow.mjs@Flow'
+    uri: 'live-elements-flow/shared/flow.mjs@Flow',
+    type: ObjectType.forGenericClass(Flow, ['F'], () => ({}))
 })

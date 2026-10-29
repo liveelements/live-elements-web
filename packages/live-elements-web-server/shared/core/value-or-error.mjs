@@ -1,6 +1,6 @@
 import {StandardError} from "../errors/standard-error.mjs";
 import { TypeCodec } from 'live-elements-core/type-codec.mjs'
-import { Type } from 'live-elements-core/types.mjs'
+import { ObjectType, Type } from 'live-elements-core/types.mjs'
 
 export class ValueOrError{
     constructor(value, error){
@@ -72,7 +72,7 @@ export class ValueOrError{
         if (arguments.length >= 2 && valueCb && typeof valueCb === 'object') {
             const type = valueCb
             const typeLookup = arguments[2] ?? null
-            const valueType = type?.params?.[0]
+            const valueType = type?.args?.[0]
             if ( ob.hasOwnProperty('value') ){
                 return new ValueOrError(TypeCodec.decode(ob.value, valueType, typeLookup))
             } else if ( ob.hasOwnProperty('error') ){
@@ -92,6 +92,10 @@ export class ValueOrError{
         return new ValueOrError(undefined, new Error('ValueOrError: Object missing value or error key.'))
     }
 }
+
+ValueOrError.meta = Object.freeze({
+    type: ObjectType.forGenericClass(ValueOrError, ['T'], () => ({}))
+})
 
 ValueOrError.eob = ValueOrError.errorObject
 ValueOrError.vob = ValueOrError.valueObject

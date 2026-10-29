@@ -1,0 +1,182 @@
+import live-testspec
+
+import { AppliedType, FunctionType, ObjectType, PrimitiveType, Type, TypeVariable } from 'live-elements-core/types.mjs'
+
+instance typesTest Spec{
+    describe: 'Types'
+
+    Scenario{
+        name: 'interns primitives by symbol'
+        run: (expect) => {
+            expect(PrimitiveType.for(Symbol.for('primitive:number'))).toBe(Type.number)
+            expect(PrimitiveType.for(PrimitiveType.symbols.any)).toBe(Type.any)
+            expect(Type.number.symbol).toBe(Symbol.for('primitive:number'))
+            expect(Type.number.name).toBe('number')
+            expect(Type.number instanceof PrimitiveType).toBe(true)
+            expect(Type.any.toJSON()).toBe('any')
+            expect(() => PrimitiveType.for('number')).toThrow(/Unknown primitive/)
+            expect(() => PrimitiveType.for(Symbol.for('primitive:date'))).toThrow(/Unknown primitive/)
+            expect(() => { Type.number = Type.string }).toThrow()
+        }
+    }
+
+    Scenario{
+        name: 'Type.for and forClass share one class type'
+        run: (expect) => {
+            class Person {}
+            class Teacher {}
+
+            const person = Type.for(Person)
+            expect(ObjectType.forClass(Person, { name: Type.string })).toBe(person)
+            expect(person.fields).toStrictEqual({})
+            expect(person.ctor).toBe(Person)
+
+            const teacher = ObjectType.forClass(Teacher, { name: Type.string })
+            expect(Type.for(Teacher)).toBe(teacher)
+            expect(teacher.fields.name).toBe(Type.string)
+        }
+    }
+
+    Scenario{
+        name: 'composite types are compared with equals()'
+        run: (expect) => {
+            expect(AppliedType.for(Array, Type.number)).not.toBe(AppliedType.for(Array, Type.number))
+            expect(AppliedType.for(Array, Type.number).equals(AppliedType.for(Array, Type.number))).toBe(true)
+            expect(AppliedType.for(Array, Type.number).equals(AppliedType.for(Type.for(Array), Type.number))).toBe(true)
+            expect(AppliedType.for(Array, Type.number).equals(AppliedType.for(Set, Type.number))).toBe(false)
+            expect(AppliedType.for(Array, Type.number).equals(AppliedType.for(Array, Type.string))).toBe(false)
+            expect(FunctionType.for(Type.string, Type.number).equals(FunctionType.for(Type.string, Type.number))).toBe(true)
+            expect(FunctionType.for(Type.string, Type.number).equals(FunctionType.for(Type.string))).toBe(false)
+            expect(ObjectType.for({ a: Type.number, b: Type.string }).equals(ObjectType.for({ b: Type.string, a: Type.number }))).toBe(true)
+            expect(ObjectType.for({ a: Type.number }).equals(ObjectType.for({ a: Type.number, b: Type.string }))).toBe(false)
+            expect(ObjectType.for({ a: Type.number }, { name: 'A' }).equals(ObjectType.for({ a: Type.number }))).toBe(false)
+            expect(ObjectType.for({ a: Type.number }).equals(FunctionType.for(Type.number))).toBe(false)
+            expect(Type.number.equals(Type.string)).toBe(false)
+            expect(Type.for(Date).equals(Type.for(Date))).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'each generic definition has its own variables; definitions are equal up to parameter names'
+        run: (expect) => {
+            const first = FunctionType.forGeneric(['T'], (T) => FunctionType.for(T, AppliedType.for(Array, T)))
+            const again = FunctionType.forGeneric(['U'], (U) => FunctionType.for(U, AppliedType.for(Array, U)))
+            const count = FunctionType.forGeneric(['T'], (T) => FunctionType.for(Type.number, AppliedType.for(Array, T)))
+            const T = first.typeParams[0]
+
+            expect(again).not.toBe(first)
+            expect(again.equals(first)).toBe(true)
+            expect(again.typeParams[0]).not.toBe(T)
+            expect(count.equals(first)).toBe(false)
+            expect(count.params[0].args[0]).toBe(count.typeParams[0])
+            expect(T instanceof TypeVariable).toBe(true)
+            expect(T.toString()).toBe('T')
+            expect(first.returnType).toBe(T)
+            expect(first.params[0].args[0]).toBe(T)
+            expect(first.undeclaredVariables().size).toBe(0)
+
+            const box = ObjectType.forGeneric(['T'], (V) => ({ value: V }), { name: 'Box' })
+            expect(ObjectType.forGeneric(['X'], (V) => ({ value: V }), { name: 'Box' }).equals(box)).toBe(true)
+            expect(box.fields.value).toBe(box.typeParams[0])
+
+            const pair = FunctionType.forGeneric(['A', 'B'], (A, B) => FunctionType.for(A, B))
+            const swapped = FunctionType.forGeneric(['A', 'B'], (A, B) => FunctionType.for(B, A))
+            expect(pair.equals(swapped)).toBe(false)
+            expect(T.equals(again.typeParams[0])).toBe(false)
+        }
+    }
+
+    Scenario{
+        name: 'type variables come only from generic builders'
+        run: (expect) => {
+            expect(() => FunctionType.forGeneric([], () => FunctionType.for(Type.number))).toThrow()
+            expect(() => ObjectType.forGeneric([], () => ({}))).toThrow()
+        }
+    }
+
+    Scenario{
+        name: 'AppliedType checks that the head is generic and the arity'
+        run: (expect) => {
+            class Table {}
+            class Plain {}
+            ObjectType.forGenericClass(Table, ['T'], () => ({}))
+
+            expect(() => AppliedType.for(Table)).toThrow('Table takes 1 type parameter, got 0')
+            expect(() => AppliedType.for(Map, Type.string)).toThrow('Map takes 2 type parameters, got 1')
+            expect(() => AppliedType.for(Plain, Type.string)).toThrow('Plain is not generic')
+            expect(() => AppliedType.for(Type.for(Plain), Type.string)).toThrow('Plain is not generic')
+            expect(() => AppliedType.for(Type.number, Type.string)).toThrow('number is not generic')
+            expect(AppliedType.for(Table, Type.string).head).toBe(Type.for(Table))
+        }
+    }
+
+    Scenario{
+        name: 'forGenericClass on a class already declared differently throws'
+        run: (expect) => {
+            class Plain {}
+            class Pair {}
+            Type.for(Plain)
+            const pair = ObjectType.forGenericClass(Pair, ['A', 'B'], () => ({}))
+
+            expect(() => ObjectType.forGenericClass(Plain, ['T'], () => ({}))).toThrow(/without type parameters/)
+            expect(() => ObjectType.forGenericClass(Pair, ['T'], () => ({}))).toThrow(/2 type parameters/)
+            expect(ObjectType.forGenericClass(Pair, ['X', 'Y'], () => ({}))).toBe(pair)
+        }
+    }
+
+    Scenario{
+        name: 'generic classes can refer to themselves in their fields'
+        run: (expect) => {
+            class Tree {}
+            const tree = ObjectType.forGenericClass(Tree, ['T'], (T) => ({
+                value: T,
+                children: AppliedType.for(Array, AppliedType.for(Tree, T))
+            }))
+            const fields = AppliedType.for(Tree, Type.number).fields()
+
+            expect(fields.value).toBe(Type.number)
+            expect(fields.children.equals(AppliedType.for(Array, AppliedType.for(Tree, Type.number)))).toBe(true)
+            expect(tree.undeclaredVariables().size).toBe(0)
+        }
+    }
+
+    Scenario{
+        name: 'applied fields substitute the args and are not cached'
+        run: (expect) => {
+            const box = ObjectType.forGeneric(['T'], (T) => ({ value: T, all: AppliedType.for(Array, T) }))
+            const applied = AppliedType.for(box, Type.string)
+
+            expect(applied.fields().value).toBe(Type.string)
+            expect(applied.fields().all.equals(AppliedType.for(Array, Type.string))).toBe(true)
+            expect(applied.fields()).not.toBe(applied.fields())
+        }
+    }
+
+    Scenario{
+        name: 'same-named classes are different types'
+        run: (expect) => {
+            const first = class Thing {}
+            const second = class Thing {}
+
+            expect(Type.for(first)).not.toBe(Type.for(second))
+            expect(Type.for(first).equals(Type.for(second))).toBe(false)
+            expect(AppliedType.for(Array, Type.for(first)).equals(AppliedType.for(Array, Type.for(second)))).toBe(false)
+            expect(Type.for(first).toString()).toBe('Thing')
+        }
+    }
+
+    Scenario{
+        name: 'labels'
+        run: (expect) => {
+            const contact = ObjectType.for({ name: Type.string }, { name: 'Contact' })
+
+            expect(AppliedType.for(Map, Type.string, Type.number).toString()).toBe('Map<string,number>')
+            expect(FunctionType.for(Type.boolean, Type.number, Type.string).toString()).toBe('(number, string) => boolean')
+            expect(contact.toString()).toBe('{ name:string }')
+            expect(contact.label()).toBe('Contact')
+            expect(AppliedType.for(Array, contact).label()).toBe('Array<Contact>')
+            expect(Type.for(Array).toString()).toBe('Array<T>')
+            expect(FunctionType.forGeneric(['T'], (T) => FunctionType.for(T, T)).toString()).toBe('<T>(T) => T')
+        }
+    }
+}

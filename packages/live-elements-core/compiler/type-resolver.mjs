@@ -105,25 +105,32 @@ export class TypeResolver {
             )
         }
 
+        // Type parameters of the declaration being resolved, by symbol. They're emitted as the
+        // `$<name>` arguments of a `FunctionType.forGeneric` builder.
+        const typeParams = new Map((declaration.typeParameters ?? []).map((tp) => [
+            checker.getSymbolAtLocation(tp.name),
+            tp.name.text,
+        ]))
         const context = {
             checker,
             sourcePath: path.resolve(request.sourcePath),
             functionName: request.functionName,
             typeImports,
+            typeParams,
         }
         const returnType = TypeResolver.typeToRuntimeExpr(checker.getReturnTypeOfSignature(signature), context)
         const params = signature.getParameters().map((param) => {
             const paramType = checker.getTypeOfSymbolAtLocation(param, declaration)
             return TypeResolver.typeToRuntimeExpr(paramType, context)
         })
-        const typeParameterNames = (declaration.typeParameters ?? []).map((tp) => tp.name.text)
-        const args = `${returnType}${params.length ? `, ${params.join(', ')}` : ''}`
+        const typeParameterNames = [...typeParams.values()]
+        const signatureExpr = `FunctionType.for(${returnType}${params.length ? `, ${params.join(', ')}` : ''})`
 
         return {
             requestId: request.requestId,
             typeExpression: typeParameterNames.length
-                ? `FunctionType.withParametersFor([${typeParameterNames.map((name) => JSON.stringify(name)).join(', ')}], ${args})`
-                : `FunctionType.for(${args})`,
+                ? `FunctionType.forGeneric([${typeParameterNames.map((name) => JSON.stringify(name)).join(', ')}], (${typeParameterNames.map((name) => `$${name}`).join(', ')}) => ${signatureExpr})`
+                : signatureExpr,
             typeImports: [...typeImports].sort(),
         }
     }
@@ -254,8 +261,8 @@ export class TypeResolver {
                 )
             }
 
-            typeImports.add('ArrayType')
-            return `ArrayType.for(${TypeResolver.typeToRuntimeExpr(elementType, context)})`
+            typeImports.add('AppliedType')
+            return `AppliedType.for(Array, ${TypeResolver.typeToRuntimeExpr(elementType, context)})`
         }
 
         if (type.flags & ts.TypeFlags.Union) {
@@ -271,8 +278,13 @@ export class TypeResolver {
         }
 
         if (type.flags & ts.TypeFlags.TypeParameter) {
-            typeImports.add('TypeVariable')
-            return `TypeVariable.for(${JSON.stringify(type.symbol?.getName() ?? checker.typeToString(type))})`
+            const name = context.typeParams?.get(type.symbol)
+            if (name === undefined) {
+                throw new Error(
+                    `Cannot resolve type "${checker.typeToString(type)}" for ${functionName} in ${sourcePath} - not representable in types.mjs (type parameter isn't declared by ${functionName})`
+                )
+            }
+            return `$${name}`
         }
 
         const callSignatures = type.getCallSignatures()
@@ -297,8 +309,8 @@ export class TypeResolver {
                 )
             }
 
-            typeImports.add('GenericType')
-            return `GenericType.for(${symbol.getName()}, ${typeArguments
+            typeImports.add('AppliedType')
+            return `AppliedType.for(${symbol.getName()}, ${typeArguments
                 .map((typeArgument) => TypeResolver.typeToRuntimeExpr(typeArgument, context))
                 .join(', ')})`
         }
@@ -319,8 +331,8 @@ export class TypeResolver {
             typeImports.add('ObjectType')
             const name = type.aliasSymbol?.getName()
                 ?? ((symbol?.flags & ts.SymbolFlags.Interface) !== 0 ? symbol.getName() : null)
-            const meta = name ? `, { "name": ${JSON.stringify(name)} }` : ''
-            return `ObjectType.for({ ${fields.join(', ')} }${meta})`
+            const options = name ? `, { name: ${JSON.stringify(name)} }` : ''
+            return `ObjectType.for({ ${fields.join(', ')} }${options})`
         }
 
         throw new Error(

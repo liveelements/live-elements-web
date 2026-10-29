@@ -1,0 +1,115 @@
+import live-testspec
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { resolveTypes } from 'live-elements-core/compiler/type-resolver.mjs'
+import { AppliedType, FunctionType, ObjectType, Type } from 'live-elements-core/types.mjs'
+
+instance typeResolverTest Spec{
+    describe: 'TypeResolver'
+    fixturePath: null
+
+    fn fixture(){
+        if (typeResolverTest.fixturePath){
+            return typeResolverTest.fixturePath
+        }
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lv-type-resolver-'))
+        const source = [
+            'export declare class Person { name: string }',
+            'export declare class Table<T> { rows: T[] }',
+            'export declare class Holder<T> { take(value: T): T }',
+            'export interface Contact { name: string }',
+            'export type Aliased = { name: string };',
+            'export declare function num(): number;',
+            'export declare function person(p: Person): Person;',
+            'export declare function nums(xs: number[]): number[];',
+            'export declare function table(t: Table<Contact>): void;',
+            'export declare function contact(c: Contact): string;',
+            'export declare function aliased(a: Aliased): string;',
+            'export declare function anonymous(o: { count: number }): string;',
+            'export declare function callback(f: (a: number, b: string) => boolean): void;',
+            'export declare function first<T>(items: T[]): T;',
+            'export declare function mapTable<T, U>(t: Table<T>, f: (t: T) => U): Table<U>;',
+            'export declare function promised(): Promise<number>;',
+            'export declare function maybe(v: string | number): string;',
+        ].join('\n')
+        typeResolverTest.fixturePath = path.join(dir, 'functions.d.ts')
+        fs.writeFileSync(typeResolverTest.fixturePath, source)
+        return typeResolverTest.fixturePath
+    }
+
+    fn resolve(functionName:string){
+        return resolveTypes([{ requestId: functionName, sourcePath: typeResolverTest.fixture(), functionName: functionName }])[0]
+    }
+
+    Scenario{
+        name: 'generates the expressions in spec section 6'
+        run: (expect) => {
+            const expected = {
+                num: ['FunctionType.for(Type.number)', ['FunctionType', 'Type']],
+                person: ['FunctionType.for(Type.for(Person), Type.for(Person))', ['FunctionType', 'Type']],
+                nums: ['FunctionType.for(AppliedType.for(Array, Type.number), AppliedType.for(Array, Type.number))', ['AppliedType', 'FunctionType', 'Type']],
+                table: ['FunctionType.for(Type.undefined, AppliedType.for(Table, ObjectType.for({ "name": Type.string }, { name: "Contact" })))', ['AppliedType', 'FunctionType', 'ObjectType', 'Type']],
+                contact: ['FunctionType.for(Type.string, ObjectType.for({ "name": Type.string }, { name: "Contact" }))', ['FunctionType', 'ObjectType', 'Type']],
+                aliased: ['FunctionType.for(Type.string, ObjectType.for({ "name": Type.string }, { name: "Aliased" }))', ['FunctionType', 'ObjectType', 'Type']],
+                anonymous: ['FunctionType.for(Type.string, ObjectType.for({ "count": Type.number }))', ['FunctionType', 'ObjectType', 'Type']],
+                callback: ['FunctionType.for(Type.undefined, FunctionType.for(Type.boolean, Type.number, Type.string))', ['FunctionType', 'Type']],
+                first: ['FunctionType.forGeneric(["T"], ($T) => FunctionType.for($T, AppliedType.for(Array, $T)))', ['AppliedType', 'FunctionType']],
+                mapTable: ['FunctionType.forGeneric(["T", "U"], ($T, $U) => FunctionType.for(AppliedType.for(Table, $U), AppliedType.for(Table, $T), FunctionType.for($U, $T)))', ['AppliedType', 'FunctionType']],
+                promised: ['FunctionType.for(AppliedType.for(Promise, Type.number))', ['AppliedType', 'FunctionType', 'Type']],
+            }
+
+            for (const name of Object.keys(expected)){
+                expect(typeResolverTest.resolve(name)).toStrictEqual({
+                    requestId: name,
+                    typeExpression: expected[name][0],
+                    typeImports: expected[name][1],
+                })
+            }
+        }
+    }
+
+    Scenario{
+        name: 'generated generic expressions evaluate to generic definitions'
+        run: (expect) => {
+            class Table {}
+            ObjectType.forGenericClass(Table, ['T'], () => ({}))
+            const evaluate = (expression) => new Function('AppliedType', 'FunctionType', 'ObjectType', 'Type', 'Table', `return ${expression}`)(
+                AppliedType, FunctionType, ObjectType, Type, Table
+            )
+
+            const first = evaluate(typeResolverTest.resolve('first').typeExpression)
+            expect(first.typeParams.map((v) => v.name)).toStrictEqual(['T'])
+            expect(first.returnType).toBe(first.typeParams[0])
+            expect(evaluate(typeResolverTest.resolve('first').typeExpression).equals(first)).toBe(true)
+
+            const mapTable = evaluate(typeResolverTest.resolve('mapTable').typeExpression)
+            expect(mapTable.toString()).toBe('<T, U>(Table<T>, (T) => U) => Table<U>')
+        }
+    }
+
+    Scenario{
+        name: 'rejects type parameters the declaration does not own'
+        run: (expect) => {
+            const source = [
+                'export declare class Holder<T> { value: T }',
+                'export function outer<T>(value: T): T {',
+                '    function inner(v: T): T { return v }',
+                '    return inner(value)',
+                '}',
+            ].join('\n')
+            const sourcePath = path.join(path.dirname(typeResolverTest.fixture()), 'outer.ts')
+
+            expect(() => resolveTypes([{ requestId: 'inner', sourcePath: sourcePath, sourceText: source, functionName: 'inner' }]))
+                .toThrow(/not representable/)
+        }
+    }
+
+    Scenario{
+        name: 'rejects unions'
+        run: (expect) => {
+            expect(() => typeResolverTest.resolve('maybe')).toThrow(/Cannot resolve type "string \| number"/)
+        }
+    }
+}

@@ -1,0 +1,266 @@
+import live-testspec
+
+import { AppliedType, FunctionType, ObjectType, PrimitiveType, Type, TypeLookup } from 'live-elements-core/types.mjs'
+
+instance typesJsonTest Spec{
+    describe: 'Type JSON'
+
+    Scenario{
+        name: 'round-trips primitives'
+        run: (expect) => {
+            const lookup = TypeLookup.fromArray([])
+
+            expect(Type.number.toJSON()).toBe('number')
+            expect(Type.any.toJSON()).toBe('any')
+            expect(Type.fromJSON('number', lookup)).toBe(Type.number)
+            expect(Type.fromJSON('undefined')).toBe(Type.undefined)
+        }
+    }
+
+    Scenario{
+        name: 'round-trips class types'
+        run: (expect) => {
+            class Contact {}
+            class Point {}
+            class Table {}
+            Point.meta = { uri: 'pkg/point.mjs@Point' }
+            ObjectType.forClass(Point, { x: Type.number })
+            ObjectType.forGenericClass(Table, ['T'], (T) => ({ rows: AppliedType.for(Array, T) }))
+            const lookup = TypeLookup.fromArray([Contact, Point, Table])
+
+            expect(Type.for(Contact).toJSON()).toStrictEqual({ _: 'Object', ctor: 'Contact' })
+            expect(Type.for(Point).toJSON()).toStrictEqual({ _: 'Object', ctor: 'pkg/point.mjs@Point', fields: { x: 'number' } })
+            expect(Type.for(Table).toJSON()).toStrictEqual({
+                _: 'Object',
+                ctor: 'Table',
+                typeParams: ['T'],
+                fields: { rows: { _: 'Applied', head: 'Array', args: [{ _: 'Var', name: 'T' }] } }
+            })
+            expect(Type.for(Array).toJSON()).toStrictEqual({ _: 'Object', ctor: 'Array', typeParams: ['T'] })
+            expect(Type.fromJSON(Type.for(Contact).toJSON(), lookup)).toBe(Type.for(Contact))
+            expect(Type.fromJSON(Type.for(Point).toJSON(), lookup)).toBe(Type.for(Point))
+            expect(Type.fromJSON(Type.for(Table).toJSON(), lookup)).toBe(Type.for(Table))
+            expect(Type.fromJSON(Type.for(Date).toJSON(), lookup)).toBe(Type.for(Date))
+            expect(() => Type.fromJSON({ _: 'Object', ctor: 'Table' }, lookup)).toThrow(/takes 1 type parameter, got 0/)
+        }
+    }
+
+    Scenario{
+        name: 'declares undeclared classes from their JSON'
+        run: (expect) => {
+            class Row {}
+            class Grid {}
+            const lookup = TypeLookup.fromArray([Row, Grid])
+
+            const row = Type.fromJSON({ _: 'Object', ctor: 'Row', fields: { id: 'number' } }, lookup)
+            expect(row).toBe(Type.for(Row))
+            expect(row.fields.id).toBe(Type.number)
+
+            const grid = Type.fromJSON({ _: 'Object', ctor: 'Grid', typeParams: ['T'], fields: { cells: { _: 'Var', name: 'T' } } }, lookup)
+            expect(grid.typeParams.length).toBe(1)
+            expect(grid.fields.cells).toBe(grid.typeParams[0])
+        }
+    }
+
+    Scenario{
+        name: 'round-trips structural types'
+        run: (expect) => {
+            const contact = ObjectType.for({ name: Type.string, age: Type.number }, { name: 'Contact' })
+            const anonymous = ObjectType.for({ when: Type.for(Date) })
+            const box = ObjectType.forGeneric(['T'], (T) => ({ value: T }), { name: 'Box' })
+            const lookup = TypeLookup.fromArray([])
+
+            expect(contact.toJSON()).toStrictEqual({ _: 'Object', name: 'Contact', fields: { name: 'string', age: 'number' } })
+            expect(anonymous.toJSON()).toStrictEqual({ _: 'Object', fields: { when: { _: 'Object', ctor: 'Date' } } })
+            expect(box.toJSON()).toStrictEqual({ _: 'Object', name: 'Box', typeParams: ['T'], fields: { value: { _: 'Var', name: 'T' } } })
+            expect(Type.fromJSON(contact.toJSON(), lookup).equals(contact)).toBe(true)
+            expect(Type.fromJSON(anonymous.toJSON(), lookup).equals(anonymous)).toBe(true)
+            expect(Type.fromJSON(box.toJSON(), lookup).equals(box)).toBe(true)
+            expect(Type.fromJSON(ObjectType.for({}).toJSON(), lookup).equals(ObjectType.for({}))).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'round-trips function types'
+        run: (expect) => {
+            const plain = FunctionType.for(Type.boolean, Type.number, Type.string)
+            const first = FunctionType.forGeneric(['T'], (T) => FunctionType.for(T, AppliedType.for(Array, T)))
+            const lookup = TypeLookup.fromArray([])
+
+            expect(plain.toJSON()).toStrictEqual({ _: 'Function', params: ['number', 'string'], return: 'boolean' })
+            expect(first.toJSON()).toStrictEqual({
+                _: 'Function',
+                typeParams: ['T'],
+                params: [{ _: 'Applied', head: 'Array', args: [{ _: 'Var', name: 'T' }] }],
+                return: { _: 'Var', name: 'T' }
+            })
+            expect(Type.fromJSON(plain.toJSON(), lookup).equals(plain)).toBe(true)
+            expect(Type.fromJSON(first.toJSON(), lookup).equals(first)).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'round-trips applied types'
+        run: (expect) => {
+            class Table {}
+            class Contact {}
+            ObjectType.forGenericClass(Table, ['T'], () => ({}))
+            const box = ObjectType.forGeneric(['T'], (T) => ({ value: T }))
+            const id = FunctionType.forGeneric(['T'], (T) => FunctionType.for(T, T))
+            const lookup = TypeLookup.fromArray([Table, Contact])
+            const table = AppliedType.for(Table, Type.for(Contact))
+            const map = AppliedType.for(Map, Type.string, AppliedType.for(Array, Type.number))
+            const boxed = AppliedType.for(box, Type.string)
+            const applied = AppliedType.for(id, Type.number)
+
+            expect(table.toJSON()).toStrictEqual({ _: 'Applied', head: 'Table', args: [{ _: 'Object', ctor: 'Contact' }] })
+            expect(boxed.toJSON()).toStrictEqual({
+                _: 'Applied',
+                head: { _: 'Object', typeParams: ['T'], fields: { value: { _: 'Var', name: 'T' } } },
+                args: ['string']
+            })
+            expect(Type.fromJSON(table.toJSON(), lookup).equals(table)).toBe(true)
+            expect(Type.fromJSON(map.toJSON(), lookup).equals(map)).toBe(true)
+            expect(Type.fromJSON(boxed.toJSON(), lookup).equals(boxed)).toBe(true)
+            expect(Type.fromJSON(applied.toJSON(), lookup).equals(applied)).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'resolves Var against the nearest enclosing typeParams'
+        run: (expect) => {
+            const lookup = TypeLookup.fromArray([])
+            const json = {
+                _: 'Function',
+                typeParams: ['T'],
+                params: [{
+                    _: 'Applied',
+                    head: {
+                        _: 'Object',
+                        typeParams: ['T', 'U'],
+                        fields: { inner: { _: 'Var', name: 'T' }, other: { _: 'Var', name: 'U' } }
+                    },
+                    args: [{ _: 'Var', name: 'T' }, 'string']
+                }],
+                return: { _: 'Var', name: 'T' }
+            }
+            const fn = Type.fromJSON(json, lookup)
+            const T = fn.typeParams[0]
+            const param = fn.params[0]
+            const head = param.head
+
+            expect(fn.returnType).toBe(T)
+            expect(param.args[0]).toBe(T)
+            expect(head.fields.inner).toBe(head.typeParams[0])
+            expect(head.fields.inner).not.toBe(T)
+            expect(param.fields()).toStrictEqual({ inner: T, other: Type.string })
+            expect(Type.fromJSON(fn.toJSON(), lookup).equals(fn)).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'outer type params are visible inside nested generics'
+        run: (expect) => {
+            const lookup = TypeLookup.fromArray([])
+            const fn = Type.fromJSON({
+                _: 'Function',
+                typeParams: ['T'],
+                params: [{
+                    _: 'Applied',
+                    head: { _: 'Object', typeParams: ['U'], fields: { a: { _: 'Var', name: 'T' }, b: { _: 'Var', name: 'U' } } },
+                    args: ['number']
+                }],
+                return: { _: 'Var', name: 'T' }
+            }, lookup)
+            const T = fn.typeParams[0]
+
+            expect(fn.params[0].fields()).toStrictEqual({ a: T, b: Type.number })
+            expect(fn.undeclaredVariables().size).toBe(0)
+            expect([...fn.params[0].undeclaredVariables()]).toStrictEqual([T])
+        }
+    }
+
+    Scenario{
+        name: 'an unresolved Var throws'
+        run: (expect) => {
+            expect(() => Type.fromJSON({ _: 'Var', name: 'T' })).toThrow(/type variable "T"/)
+            expect(() => Type.fromJSON({
+                _: 'Function', typeParams: ['T'], params: [{ _: 'Var', name: 'U' }], return: 'number'
+            })).toThrow(/type variable "U"/)
+        }
+    }
+
+    Scenario{
+        name: 'old tags are rejected'
+        run: (expect) => {
+            const lookup = TypeLookup.fromArray([])
+
+            expect(() => Type.fromJSON({ _: 'Generic', name: 'Array', params: ['number'] }, lookup)).toThrow(/unknown type/)
+            expect(() => Type.fromJSON({ _: 'Type', name: 'Date' }, lookup)).toThrow(/unknown type/)
+            expect(() => Type.fromJSON({ _: 'TypeVariable', name: 'T' }, lookup)).toThrow(/unknown type/)
+            expect(() => Type.fromJSON('primitive:number', lookup)).toThrow(/Unknown primitive/)
+        }
+    }
+
+    Scenario{
+        name: 'string heads declare placeholder classes with the used arity'
+        run: (expect) => {
+            class Placeholder {}
+            class Pair {}
+            const lookup = TypeLookup.fromArray([Placeholder, Pair])
+
+            const applied = Type.fromJSON({ _: 'Applied', head: 'Placeholder', args: ['number'] }, lookup)
+            expect(applied.head).toBe(Type.for(Placeholder))
+            expect(Type.for(Placeholder).typeParams.length).toBe(1)
+            expect(() => Type.fromJSON({ _: 'Applied', head: 'Placeholder', args: ['number', 'string'] }, lookup))
+                .toThrow('Placeholder takes 1 type parameter, got 2')
+
+            const pair = Type.fromJSON({ _: 'Applied', head: 'Pair', args: ['number', 'string'] }, lookup)
+            expect(pair.args).toStrictEqual([Type.number, Type.string])
+        }
+    }
+
+    Scenario{
+        name: 'each type class decodes its own JSON'
+        run: (expect) => {
+            const lookup = TypeLookup.fromArray([])
+            const box = ObjectType.forGeneric(['T'], (T) => ({ value: T }))
+            const first = FunctionType.forGeneric(['T'], (T) => FunctionType.for(T, AppliedType.for(Array, T)))
+
+            expect(PrimitiveType.fromJSON('number')).toBe(Type.number)
+            expect(ObjectType.fromJSON(box.toJSON(), lookup).equals(box)).toBe(true)
+            expect(FunctionType.fromJSON(first.toJSON(), lookup).equals(first)).toBe(true)
+            expect(AppliedType.fromJSON(AppliedType.for(Array, Type.number).toJSON(), lookup).equals(AppliedType.for(Array, Type.number))).toBe(true)
+            expect(ObjectType.classReferencesInJSON({ _: 'Object', ctor: 'Date' })).toStrictEqual(['Date'])
+        }
+    }
+
+    Scenario{
+        name: 'classes need a lookup'
+        run: (expect) => {
+            expect(() => Type.fromJSON({ _: 'Object', ctor: 'Date' })).toThrow(/needs a TypeLookup/)
+            expect(() => Type.fromJSON({ _: 'Object', ctor: 'Missing' }, TypeLookup.fromArray([]))).toThrow(/Failed to find/)
+        }
+    }
+
+    Scenario{
+        name: 'classReferencesInJSON lists every ctor and string head'
+        run: (expect) => {
+            const json = {
+                _: 'Function',
+                typeParams: ['T'],
+                params: [
+                    { _: 'Applied', head: 'Table', args: [{ _: 'Object', ctor: 'pkg/contact.mjs@Contact' }] },
+                    { _: 'Object', name: 'Dated', fields: { when: { _: 'Object', ctor: 'Date' } } },
+                    { _: 'Applied', head: { _: 'Object', typeParams: ['U'], fields: { u: { _: 'Var', name: 'U' } } }, args: [{ _: 'Var', name: 'T' }] },
+                    'number'
+                ],
+                return: { _: 'Applied', head: 'Array', args: [{ _: 'Applied', head: 'Table', args: ['string'] }] }
+            }
+
+            expect(Type.classReferencesInJSON(json)).toStrictEqual(['Table', 'pkg/contact.mjs@Contact', 'Date', 'Array'])
+            expect(Type.classReferencesInJSON('number')).toStrictEqual([])
+            expect(() => Type.classReferencesInJSON({ _: 'Generic', name: 'Array' })).toThrow(/unknown type/)
+        }
+    }
+}

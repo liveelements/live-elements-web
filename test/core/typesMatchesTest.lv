@@ -1,0 +1,103 @@
+import live-testspec
+
+import { AppliedType, FunctionType, ObjectType, Type } from 'live-elements-core/types.mjs'
+
+instance typesMatchesTest Spec{
+    describe: 'Type runtime matching'
+
+    Scenario{
+        name: 'primitives check typeof'
+        run: (expect) => {
+            expect(Type.number.matches(1)).toBe(true)
+            expect(Type.number.matches('1')).toBe(false)
+            expect(Type.string.matches('a')).toBe(true)
+            expect(Type.boolean.matches(false)).toBe(true)
+            expect(Type.bigint.matches(1n)).toBe(true)
+            expect(Type.symbol.matches(Symbol('s'))).toBe(true)
+            expect(Type.null.matches(null)).toBe(true)
+            expect(Type.null.matches(undefined)).toBe(false)
+            expect(Type.undefined.matches(undefined)).toBe(true)
+            expect(Type.any.matches(null)).toBe(true)
+            expect(Type.any.matches({})).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'class types check instanceof'
+        run: (expect) => {
+            class Person {}
+            class Student {}
+            Object.setPrototypeOf(Student.prototype, Person.prototype)
+
+            expect(Type.for(Person).matches(new Student())).toBe(true)
+            expect(Type.for(Student).matches(new Person())).toBe(false)
+            expect(Type.for(Date).matches(new Date())).toBe(true)
+            expect(Type.for(Person).matches({})).toBe(false)
+        }
+    }
+
+    Scenario{
+        name: 'structural types match each field'
+        run: (expect) => {
+            const contact = ObjectType.for({ name: Type.string, age: Type.number })
+
+            expect(contact.matches({ name: 'Ann', age: 3, extra: true })).toBe(true)
+            expect(contact.matches({ name: 'Ann', age: '3' })).toBe(false)
+            expect(contact.matches({ name: 'Ann' })).toBe(false)
+            expect(contact.matches(null)).toBe(false)
+            expect(contact.matches('Ann')).toBe(false)
+            expect(ObjectType.for({}).matches({})).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'applied class types check the head only, not the contents'
+        run: (expect) => {
+            class Table {}
+            ObjectType.forGenericClass(Table, ['T'], () => ({}))
+
+            expect(AppliedType.for(Array, Type.number).matches([1, 2])).toBe(true)
+            expect(AppliedType.for(Array, Type.number).matches([1, '2'])).toBe(true)
+            expect(AppliedType.for(Array, Type.number).matches(new Set([1]))).toBe(false)
+            expect(AppliedType.for(Set, Type.string).matches(new Set([1]))).toBe(true)
+            expect(AppliedType.for(Map, Type.string, Type.number).matches(new Map([['a', 'b']]))).toBe(true)
+            expect(AppliedType.for(Map, Type.string, Type.number).matches({})).toBe(false)
+            expect(AppliedType.for(Promise, Type.number).matches(Promise.resolve('x'))).toBe(true)
+            expect(AppliedType.for(Table, Type.number).matches(new Table())).toBe(true)
+            expect(AppliedType.for(Table, Type.number).matches({})).toBe(false)
+        }
+    }
+
+    Scenario{
+        name: 'applied structural heads match through fields()'
+        run: (expect) => {
+            const box = ObjectType.forGeneric(['T'], (T) => ({ value: T }))
+
+            expect(AppliedType.for(box, Type.string).matches({ value: 'a' })).toBe(true)
+            expect(AppliedType.for(box, Type.string).matches({ value: 1 })).toBe(false)
+        }
+    }
+
+    Scenario{
+        name: 'function types match any function'
+        run: (expect) => {
+            const fnType = FunctionType.for(Type.string, Type.number)
+            const generic = FunctionType.forGeneric(['T'], (T) => FunctionType.for(T, T))
+
+            expect(fnType.matches(() => 1)).toBe(true)
+            expect(fnType.matches(class {})).toBe(true)
+            expect(fnType.matches({})).toBe(false)
+            expect(generic.matches(() => null)).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'type variables match anything'
+        run: (expect) => {
+            const T = FunctionType.forGeneric(['T'], (V) => FunctionType.for(V)).typeParams[0]
+
+            expect(T.matches(1)).toBe(true)
+            expect(T.matches(undefined)).toBe(true)
+        }
+    }
+}

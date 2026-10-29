@@ -1,0 +1,124 @@
+import live-testspec
+
+import { AppliedType, FunctionType, ObjectType, Type } from 'live-elements-core/types.mjs'
+
+instance typesAssignabilityTest Spec{
+    describe: 'Type assignability'
+
+    Scenario{
+        name: 'identity, any and type variable targets'
+        run: (expect) => {
+            class Person {}
+            const T = FunctionType.forGeneric(['T'], (V) => FunctionType.for(V)).typeParams[0]
+
+            expect(Type.string.isAssignableTo(Type.string)).toBe(true)
+            expect(Type.for(Person).isAssignableTo(Type.any)).toBe(true)
+            expect(Type.any.isAssignableTo(Type.any)).toBe(true)
+            expect(Type.any.isAssignableTo(Type.string)).toBe(false)
+            expect(Type.any.isAssignableTo(Type.for(Person))).toBe(false)
+            expect(Type.number.isAssignableTo(T)).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'primitives are assignable only to themselves'
+        run: (expect) => {
+            expect(Type.number.isAssignableTo(Type.string)).toBe(false)
+            expect(Type.null.isAssignableTo(Type.undefined)).toBe(false)
+            expect(Type.string.isAssignableTo(Type.for(Date))).toBe(false)
+            expect(Type.for(Date).isAssignableTo(Type.string)).toBe(false)
+        }
+    }
+
+    Scenario{
+        name: 'class types: same class, same uri or subclass'
+        run: (expect) => {
+            class Person {}
+            class Student {}
+            Object.setPrototypeOf(Student.prototype, Person.prototype)
+            const A = class Shared {}
+            const B = class Shared {}
+            A.meta = { uri: 'pkg/shared.mjs@Shared' }
+            B.meta = { uri: 'pkg/shared.mjs@Shared' }
+
+            expect(Type.for(Student).isAssignableTo(Type.for(Person))).toBe(true)
+            expect(Type.for(Person).isAssignableTo(Type.for(Student))).toBe(false)
+            expect(Type.for(A).isAssignableTo(Type.for(B))).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'applied types are covariant in their args'
+        run: (expect) => {
+            class Person {}
+            class Student {}
+            Object.setPrototypeOf(Student.prototype, Person.prototype)
+
+            expect(AppliedType.for(Array, Type.for(Student)).isAssignableTo(AppliedType.for(Array, Type.for(Person)))).toBe(true)
+            expect(AppliedType.for(Array, Type.for(Person)).isAssignableTo(AppliedType.for(Array, Type.for(Student)))).toBe(false)
+            expect(AppliedType.for(Set, Type.number).isAssignableTo(AppliedType.for(Array, Type.number))).toBe(false)
+        }
+    }
+
+    Scenario{
+        name: 'applied types are assignable to their bare class'
+        run: (expect) => {
+            class Table {}
+            class ContactTable {}
+            class Contact {}
+            Object.setPrototypeOf(ContactTable.prototype, Table.prototype)
+            ObjectType.forGenericClass(Table, ['T'], () => ({}))
+            ObjectType.forGenericClass(ContactTable, ['T'], () => ({}))
+
+            expect(AppliedType.for(Table, Type.for(Contact)).isAssignableTo(Type.for(Table))).toBe(true)
+            expect(AppliedType.for(ContactTable, Type.for(Contact)).isAssignableTo(Type.for(Table))).toBe(true)
+            expect(Type.for(Table).isAssignableTo(AppliedType.for(Table, Type.for(Contact)))).toBe(false)
+            expect(AppliedType.for(Table, Type.for(Contact)).isAssignableTo(Type.for(Contact))).toBe(false)
+        }
+    }
+
+    Scenario{
+        name: 'applied types are assignable to structural types through fields()'
+        run: (expect) => {
+            class Table {}
+            ObjectType.forGenericClass(Table, ['T'], (T) => ({ rows: AppliedType.for(Array, T) }))
+            const box = ObjectType.forGeneric(['T'], (T) => ({ value: T }))
+
+            expect(AppliedType.for(Table, Type.number).isAssignableTo(ObjectType.for({ rows: AppliedType.for(Array, Type.number) }))).toBe(true)
+            expect(AppliedType.for(Table, Type.number).isAssignableTo(ObjectType.for({ rows: AppliedType.for(Array, Type.string) }))).toBe(false)
+            expect(AppliedType.for(box, Type.string).isAssignableTo(ObjectType.for({ value: Type.string }))).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'classes with fields and structural types are assignable to structural types'
+        run: (expect) => {
+            class Point {}
+            ObjectType.forClass(Point, { x: Type.number, y: Type.number })
+            const xOnly = ObjectType.for({ x: Type.number })
+            const dated = ObjectType.for({ start: Type.for(Date), room: Type.string })
+
+            expect(Type.for(Point).isAssignableTo(xOnly)).toBe(true)
+            expect(Type.for(Point).isAssignableTo(ObjectType.for({ z: Type.number }))).toBe(false)
+            expect(dated.isAssignableTo(ObjectType.for({ start: Type.for(Date) }))).toBe(true)
+            expect(xOnly.isAssignableTo(Type.for(Point))).toBe(false)
+            expect(ObjectType.for({ value: Type.string }).isAssignableTo(Type.for(Object))).toBe(false)
+        }
+    }
+
+    Scenario{
+        name: 'functions: contravariant params, covariant return'
+        run: (expect) => {
+            class Person {}
+            class Student {}
+            Object.setPrototypeOf(Student.prototype, Person.prototype)
+            const P = Type.for(Person)
+            const S = Type.for(Student)
+
+            expect(FunctionType.for(S, P).isAssignableTo(FunctionType.for(P, S))).toBe(true)
+            expect(FunctionType.for(P, S).isAssignableTo(FunctionType.for(S, P))).toBe(false)
+            expect(FunctionType.for(P, P).isAssignableTo(FunctionType.for(P, P, P))).toBe(false)
+            expect(FunctionType.for(Type.number).isAssignableTo(Type.for(Function))).toBe(false)
+        }
+    }
+}

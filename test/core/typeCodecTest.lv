@@ -1,0 +1,167 @@
+import live-testspec
+
+import { TypeCodec } from 'live-elements-core/type-codec.mjs'
+import { AppliedType, ObjectType, Type } from 'live-elements-core/types.mjs'
+import { ValueOrError } from 'live-elements-web-server/shared/core/value-or-error.mjs'
+
+instance typeCodecTest Spec{
+    describe: 'TypeCodec'
+    typeFixtures: null
+
+    fn fixtures(){
+        if (typeCodecTest.typeFixtures){
+            return typeCodecTest.typeFixtures
+        }
+        const Point = class {
+            toJSON(){
+                return { x: this.x, y: this.y }
+            }
+            static create = (x, y) => Object.assign(new Point(), { x: x, y: y })
+            static fromJSON = (raw) => Point.create(raw.x, raw.y)
+        }
+        ObjectType.forClass(Point, { x: Type.number, y: Type.number })
+
+        const Box = class {
+            toJSON(){
+                return { value: TypeCodec.encode(this.value) }
+            }
+            static create = (value) => Object.assign(new Box(), { value: value })
+            static fromJSON = (raw, type) => Box.create(TypeCodec.decode(raw.value, type.args?.[0]))
+        }
+        ObjectType.forGenericClass(Box, ['T'], () => ({}))
+
+        typeCodecTest.typeFixtures = { Point, Box }
+
+        return typeCodecTest.typeFixtures
+    }
+
+    Scenario{
+        name: 'passes primitives through unchanged'
+        run: (expect) => {
+            const payload = { value: 1 }
+
+            expect(TypeCodec.encode(5)).toBe(5)
+            expect(TypeCodec.decode(5, Type.number)).toBe(5)
+            expect(TypeCodec.decode('hi', Type.string)).toBe('hi')
+            expect(TypeCodec.decode(payload, Type.any)).toBe(payload)
+            expect(TypeCodec.decode(payload, null)).toBe(payload)
+        }
+    }
+
+    Scenario{
+        name: 'dispatches classes through fromJSON'
+        run: (expect) => {
+            const { Point } = typeCodecTest.fixtures()
+            const decoded = TypeCodec.decode(TypeCodec.encode(Point.create(1, 2)), Type.for(Point))
+
+            expect(decoded instanceof Point).toBe(true)
+            expect(decoded).toStrictEqual(Point.create(1, 2))
+        }
+    }
+
+    Scenario{
+        name: 'round-trips arrays and sets'
+        run: (expect) => {
+            const { Point } = typeCodecTest.fixtures()
+            const points = [Point.create(1, 2), Point.create(3, 4)]
+            const decoded = TypeCodec.decode(TypeCodec.encode(points), AppliedType.for(Array, Type.for(Point)))
+            const set = TypeCodec.decode(TypeCodec.encode(new Set(points)), AppliedType.for(Set, Type.for(Point)))
+
+            expect(TypeCodec.encode(points)).toStrictEqual([{ x: 1, y: 2 }, { x: 3, y: 4 }])
+            expect(decoded.every((point) => point instanceof Point)).toBe(true)
+            expect(decoded).toStrictEqual(points)
+            expect(set instanceof Set).toBe(true)
+            expect([...set].every((point) => point instanceof Point)).toBe(true)
+            expect(TypeCodec.decode([1, 2], Type.for(Array))).toStrictEqual([1, 2])
+        }
+    }
+
+    Scenario{
+        name: 'round-trips maps'
+        run: (expect) => {
+            const { Point } = typeCodecTest.fixtures()
+            const points = new Map([['first', Point.create(1, 2)]])
+            const encoded = TypeCodec.encode(points)
+            const decoded = TypeCodec.decode(encoded, AppliedType.for(Map, Type.string, Type.for(Point)))
+
+            expect(encoded).toStrictEqual([['first', { x: 1, y: 2 }]])
+            expect(decoded instanceof Map).toBe(true)
+            expect(decoded.get('first') instanceof Point).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'peels promises during decode'
+        run: (expect) => {
+            const { Point } = typeCodecTest.fixtures()
+            const decoded = TypeCodec.decode({ x: 7, y: 8 }, AppliedType.for(Promise, Type.for(Point)))
+
+            expect(decoded instanceof Point).toBe(true)
+            expect(TypeCodec.builtin.get(Promise).toJSON).toBe(null)
+        }
+    }
+
+    Scenario{
+        name: 'round-trips dates and errors'
+        run: (expect) => {
+            const epoch = new Date(0)
+            const error = TypeCodec.decode(TypeCodec.encode(new Error('x')), Type.for(Error))
+
+            expect(TypeCodec.encode(epoch)).toBe('1970-01-01T00:00:00.000Z')
+            expect(TypeCodec.decode('1970-01-01T00:00:00.000Z', Type.for(Date)).getTime()).toBe(0)
+            expect(() => TypeCodec.decode('not a date', Type.for(Date))).toThrow(/Invalid date/)
+            expect(TypeCodec.encode(new Date('not a date'))).toBe(null)
+            expect(error instanceof Error).toBe(true)
+            expect(error.message).toBe('x')
+        }
+    }
+
+    Scenario{
+        name: 'decodes structural fields and keeps undeclared ones'
+        run: (expect) => {
+            const event = ObjectType.for({ title: Type.string, start: Type.for(Date) })
+            const decoded = TypeCodec.decode({ title: 'Launch', start: '1970-01-01T00:00:00.000Z', extra: 1 }, event)
+
+            expect(decoded.start instanceof Date).toBe(true)
+            expect(decoded.extra).toBe(1)
+        }
+    }
+
+    Scenario{
+        name: 'decodes applied structural types through fields()'
+        run: (expect) => {
+            const box = ObjectType.forGeneric(['T'], (T) => ({ value: T }))
+            const decoded = TypeCodec.decode({ value: '1970-01-01T00:00:00.000Z' }, AppliedType.for(box, Type.for(Date)))
+
+            expect(decoded.value instanceof Date).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'round-trips generic user classes'
+        run: (expect) => {
+            const { Box, Point } = typeCodecTest.fixtures()
+            const box = Box.create([Point.create(1, 2)])
+            const decoded = TypeCodec.decode(TypeCodec.encode(box), AppliedType.for(Box, AppliedType.for(Array, Type.for(Point))))
+
+            expect(decoded instanceof Box).toBe(true)
+            expect(decoded.value[0] instanceof Point).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'round-trips ValueOrError<T>'
+        run: (expect) => {
+            const { Point } = typeCodecTest.fixtures()
+            const type = AppliedType.for(ValueOrError, Type.for(Point))
+            const value = TypeCodec.decode(TypeCodec.encode(ValueOrError.fromValue(Point.create(1, 2))), type)
+            const error = TypeCodec.decode(TypeCodec.encode(ValueOrError.fromError(new Error('boom'))), type)
+
+            expect(Type.for(ValueOrError).typeParams.length).toBe(1)
+            expect(value instanceof ValueOrError).toBe(true)
+            expect(value.value instanceof Point).toBe(true)
+            expect(error.error instanceof Error).toBe(true)
+            expect(error.error.message).toBe('boom')
+        }
+    }
+}

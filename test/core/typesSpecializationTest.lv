@@ -1,0 +1,209 @@
+import live-testspec
+
+import {
+    AppliedType,
+    FunctionType,
+    ObjectType,
+    Type,
+    TypeSpecialization,
+    TypeSpecializationConflictError
+} from 'live-elements-core/types.mjs'
+
+instance typesSpecializationTest Spec{
+    describe: 'TypeSpecialization'
+
+    Scenario{
+        name: 'is keyed by TypeVariable instances'
+        run: (expect) => {
+            const first = FunctionType.forGeneric(['T'], (T) => FunctionType.for(T, T))
+            const second = FunctionType.forGeneric(['T'], (T) => FunctionType.for(T, AppliedType.for(Array, T)))
+            const T1 = first.typeParams[0]
+            const T2 = second.typeParams[0]
+            const spec = TypeSpecialization.create([[T1, Type.number]])
+
+            expect(T1).not.toBe(T2)
+            expect(spec.has(T1)).toBe(true)
+            expect(spec.has(T2)).toBe(false)
+            expect(spec.get(T1)).toBe(Type.number)
+            expect(spec.get(T2)).toBe(null)
+            expect(spec.variables()).toStrictEqual([T1])
+            expect(spec.entries()).toStrictEqual([[T1, Type.number]])
+            expect(spec.with(T2, Type.string).size).toBe(2)
+            expect(spec.size).toBe(1)
+            expect(TypeSpecialization.create().isEmpty).toBe(true)
+            expect(() => TypeSpecialization.create([['T', Type.number]])).toThrow(/TypeVariable/)
+        }
+    }
+
+    Scenario{
+        name: 'two generic functions T do not collide'
+        run: (expect) => {
+            const first = FunctionType.forGeneric(['T'], (T) => FunctionType.for(T, T))
+            const second = FunctionType.forGeneric(['T'], (T) => FunctionType.for(AppliedType.for(Array, T), T))
+            const spec = TypeSpecialization.infer(first.params[0], Type.number)
+                .merge(TypeSpecialization.infer(second.params[0], Type.string))
+
+            expect(spec.apply(first).equals(FunctionType.for(Type.number, Type.number))).toBe(true)
+            expect(spec.apply(second).equals(FunctionType.for(AppliedType.for(Array, Type.string), Type.string))).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'infers through generic functions'
+        run: (expect) => {
+            const first = FunctionType.forGeneric(['T'], (T) => FunctionType.for(T, AppliedType.for(Array, T)))
+            const T = first.typeParams[0]
+            const spec = TypeSpecialization.infer(first, FunctionType.for(Type.number, AppliedType.for(Array, Type.number)))
+
+            expect(spec.get(T)).toBe(Type.number)
+            expect(spec.apply(first).equals(FunctionType.for(Type.number, AppliedType.for(Array, Type.number)))).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'infers through arrays, maps and structural fields'
+        run: (expect) => {
+            // function fn<A, K, V, E>(items: A[], map: Map<K, V>, entry: { value: E }): E
+            const fn = FunctionType.forGeneric(['A', 'K', 'V', 'E'], (A, K, V, E) => FunctionType.for(
+                E,
+                AppliedType.for(Array, A),
+                AppliedType.for(Map, K, V),
+                ObjectType.for({ value: E })
+            ))
+            const [A, K, V, E] = fn.typeParams
+            // infer return type
+            const call = FunctionType.for(
+                Type.any,
+                AppliedType.for(Array, Type.boolean),
+                AppliedType.for(Map, Type.string, Type.number),
+                ObjectType.for({ value: Type.for(Date), extra: Type.null })
+            )
+            const spec = TypeSpecialization.infer(fn, call)
+
+            expect(spec.get(A)).toBe(Type.boolean)
+            expect(spec.get(K)).toBe(Type.string)
+            expect(spec.get(V)).toBe(Type.number)
+            expect(spec.get(E)).toBe(Type.for(Date))
+            expect(spec.apply(fn).equals(FunctionType.for(
+                Type.for(Date),
+                AppliedType.for(Array, Type.boolean),
+                AppliedType.for(Map, Type.string, Type.number),
+                ObjectType.for({ value: Type.for(Date) })
+            ))).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'infers structural fields through applied fields()'
+        run: (expect) => {
+            const fn = FunctionType.forGeneric(['T'], (T) => FunctionType.for(T, ObjectType.for({ value: T })))
+            const box = ObjectType.forGeneric(['T'], (T) => ({ value: T }))
+            const spec = TypeSpecialization.infer(fn.params[0], AppliedType.for(box, Type.string))
+
+            expect(spec.get(fn.typeParams[0])).toBe(Type.string)
+        }
+    }
+
+    Scenario{
+        name: 'skips any and actuals with undeclared variables, and mismatched shapes'
+        run: (expect) => {
+            const fn = FunctionType.forGeneric(['T', 'U'], (T, U) => FunctionType.for(T, U))
+            const [T, U] = fn.typeParams
+
+            expect(TypeSpecialization.infer(T, Type.any).isEmpty).toBe(true)
+            expect(TypeSpecialization.infer(T, AppliedType.for(Array, U)).isEmpty).toBe(true)
+            expect(TypeSpecialization.infer(AppliedType.for(Array, T), AppliedType.for(Set, Type.number)).isEmpty).toBe(true)
+            expect(TypeSpecialization.infer(FunctionType.for(T, T), FunctionType.for(Type.number)).isEmpty).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'keeps compatible bindings and reports conflicts'
+        run: (expect) => {
+            class Person {}
+            class Student {}
+            Object.setPrototypeOf(Student.prototype, Person.prototype)
+            const fn = FunctionType.forGeneric(['T'], (T) => FunctionType.for(T, T, T))
+            const T = fn.typeParams[0]
+
+            const compatible = TypeSpecialization.infer(fn, FunctionType.for(Type.for(Person), Type.for(Person), Type.for(Student)))
+            expect(compatible.get(T)).toBe(Type.for(Person))
+
+            let error = null
+            try {
+                TypeSpecialization.infer(fn, FunctionType.for(Type.number, Type.number, Type.string))
+            } catch (e) {
+                error = e
+            }
+            expect(error instanceof TypeSpecializationConflictError).toBe(true)
+            expect(error.message).toBe('Type variable T is already bound to number; cannot also bind string.')
+            expect(error.conflicts[0].variable).toBe(T)
+            expect(error.specialization.get(T)).toBe(Type.number)
+        }
+    }
+
+    Scenario{
+        name: 'merges specializations'
+        run: (expect) => {
+            class Person {}
+            class Student {}
+            Object.setPrototypeOf(Student.prototype, Person.prototype)
+            const fn = FunctionType.forGeneric(['T', 'U'], (T, U) => FunctionType.for(T, U))
+            const [T, U] = fn.typeParams
+            const left = TypeSpecialization.create([[T, Type.for(Person)]])
+
+            expect(left.merge(TypeSpecialization.create([[U, Type.number]])).size).toBe(2)
+            expect(left.merge(TypeSpecialization.create([[T, Type.for(Student)]])).get(T)).toBe(Type.for(Person))
+            expect(left.merge(TypeSpecialization.create())).toBe(left)
+            expect(() => left.merge(TypeSpecialization.create([[T, Type.number]]))).toThrow(TypeSpecializationConflictError)
+        }
+    }
+
+    Scenario{
+        name: 'undeclared variables after a partial apply'
+        run: (expect) => {
+            const fn = FunctionType.forGeneric(['X', 'Y'], (X, Y) => FunctionType.for(Y, AppliedType.for(Map, X, Y)))
+            const [X, Y] = fn.typeParams
+            const spec = TypeSpecialization.create([[X, Type.number]])
+            const param = spec.apply(fn.params[0])
+
+            expect(fn.undeclaredVariables().size).toBe(0)
+            expect([...fn.params[0].undeclaredVariables()]).toStrictEqual([X, Y])
+            expect(param.equals(AppliedType.for(Map, Type.number, Y))).toBe(true)
+            expect([...param.undeclaredVariables()]).toStrictEqual([Y])
+            expect(spec.apply(Type.number)).toBe(Type.number)
+            const closed = AppliedType.for(Array, Type.string)
+            expect(spec.apply(closed)).toBe(closed)
+        }
+    }
+
+    Scenario{
+        name: 'applying to a generic function removes the bound type params'
+        run: (expect) => {
+            const fn = FunctionType.forGeneric(['X', 'Y'], (X, Y) => FunctionType.for(Y, X))
+            const [X, Y] = fn.typeParams
+            const partial = TypeSpecialization.create([[X, Type.number]]).apply(fn)
+
+            expect(partial.typeParams).toStrictEqual([Y])
+            expect(partial.params[0]).toBe(Type.number)
+            expect(partial.returnType).toBe(Y)
+            expect(partial.toString()).toBe('<Y>(number) => Y')
+
+            const full = TypeSpecialization.create([[X, Type.number], [Y, Type.string]]).apply(fn)
+            expect(full.equals(FunctionType.for(Type.string, Type.number))).toBe(true)
+            expect(full.typeParams.length).toBe(0)
+            expect(TypeSpecialization.create([[Y, Type.string]]).apply(partial).equals(full)).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'class types are left alone'
+        run: (expect) => {
+            class Table {}
+            const table = ObjectType.forGenericClass(Table, ['T'], (T) => ({ rows: AppliedType.for(Array, T) }))
+            const fn = FunctionType.forGeneric(['T'], (T) => FunctionType.for(T))
+
+            expect(TypeSpecialization.create([[fn.typeParams[0], Type.number]]).apply(table)).toBe(table)
+        }
+    }
+}

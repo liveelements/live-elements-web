@@ -1,58 +1,83 @@
-const PRIMITIVE = {
-    number   : Symbol.for('primitive:number'),
-    string   : Symbol.for('primitive:string'),
-    boolean  : Symbol.for('primitive:boolean'),
-    bigint   : Symbol.for('primitive:bigint'),
-    symbol   : Symbol.for('primitive:symbol'),
-    null     : Symbol.for('primitive:null'),
-    undefined: Symbol.for('primitive:undefined'),
-    any       :Symbol.for('primitive:any')
-}
-  
+/**
+ * Runtime type system.
+ *
+ * Five concrete type classes: `PrimitiveType`, `ObjectType` (class or structural), `FunctionType`,
+ * `AppliedType` (a use of a generic) and `TypeVariable`. Types aren't interned: compare them with
+ * `equals()`. Only primitives (`Type.number`, …) and class types (one per constructor) are unique
+ * instances. 
+ */
+
+
+/**
+ * The abstract base of every type. Holds the rules all types share and the JSON entry points.
+ */
 export class Type{
-    constructor(ref){
-        this.ref = ref
+    constructor(){
+        if (new.target === Type)
+            throw new Error('Type is abstract.')
     }
 
-    key(){ return typeof this.ref === 'function' || this.ref?.meta ? Type.classReference(this.ref) : this.ref }
+    /**
+     * Variables used in this type but declared outside it: not in its own `typeParams` or those of a
+     * generic inside it. Empty means the type is fully known. Types made of other types override this.
+     * @returns {Set<TypeVariable>}
+     */
+    undeclaredVariables(){ return new Set() }
 
-    matches(value){ return value instanceof this.ref }
+    /**
+     * Structural equality (§3.2). Generic definitions are equal when they differ only in the names of
+     * their type parameters. Primitives, class types and variables are compared by identity; other
+     * classes extend this.
+     * @param {Type} other
+     * @returns {boolean}
+     */
+    equals(other){ return this === other }
 
-    toJSON(){ return { _: 'Type', name: this.key() } }
-
-    isPrimitive() { return this.constructor === PrimitiveType }
-    isGeneric(){ return this.constructor === GenericType }
-    isFunction(){ return this.constructor === FunctionType }
-    isObject(){ return this.constructor === ObjectType }
-    classRef(){ return this.ref }
-
-    __sameClass(other){
-        const a = this.classRef(), b = other.classRef()
-        if (a === null || b === null) return false
-        if (a === b) return true
-        return !!a.meta?.uri && a.meta.uri === b.meta?.uri
-    }
-
-    toString(){ return Type.className(this.ref) }
-    label(){ return this.toString() }
-
+    /**
+     * Assignability (§3.4). These are the rules every type shares; `ObjectType`, `FunctionType` and
+     * `AppliedType` add their own when these don't accept the target. `any` is a primitive, so a
+     * source that reaches a subclass's rules is never `any`.
+     * @param {Type} target
+     * @returns {boolean}
+     */
     isAssignableTo(target){
-        if (this === target || target === Type.any) 
+        if (this === target || target === Type.any)
             return true
         if (this === Type.any)
             return false
-        if (target instanceof TypeVariable)
-            return true
-        if (target.constructor === Type && this.__sameClass(target))
-            return true
-        return this.__isAssignableToImpl(target)
-    }
-    __isAssignableToImpl(_target){ return false }
-
-    static for(ref){ 
-        return Type.__accessCache(ref, Type, ref)
+        return target instanceof TypeVariable
     }
 
+    /**
+     * Whether a runtime value has this type (§3.5).
+     * @param {*} _value
+     * @returns {boolean}
+     */
+    matches(_value){ return false }
+
+    /**
+     * A label for display. Like `toString()`, but named structural types show their name.
+     * @returns {string}
+     */
+    label(){ return this.toString() }
+
+    /**
+     * The class type for `ctor`: the declared one, or a new one without fields. The same instance as
+     * `ObjectType.forClass(ctor)`.
+     * @param {Function} ctor
+     * @returns {ObjectType}
+     */
+    static for(ctor){
+        if (ctor === null || (typeof ctor !== 'function' && typeof ctor !== 'object'))
+            throw new TypeError(`Type.for() expects a class, got ${String(ctor)}.`)
+        return ObjectType.__classTypeCache.get(ctor) ?? ObjectType.forClass(ctor)
+    }
+
+    /**
+     * Whether `ref` is a class (by its source) or one of `TypeLookup.builtins`.
+     * @param {*} ref
+     * @returns {boolean}
+     */
     static isClass(ref){
         return typeof ref === 'function' && (
             /^class\s/.test(Function.prototype.toString.call(ref)) ||
@@ -60,358 +85,679 @@ export class Type{
         )
     }
 
+    /**
+     * How JSON refers to a class: its `meta.uri` when it has one, otherwise its name.
+     * @param {Function} ref
+     * @returns {string}
+     */
     static classReference(ref){
         return ref.meta && ref.meta.uri ? ref.meta.uri : ref.name
     }
 
+    /**
+     * The class name: the part of `classReference` after the last `@`.
+     * @param {Function} ref
+     * @returns {string}
+     */
     static className(ref){
         const clsRef = Type.classReference(ref)
         const separatorIndex = clsRef.lastIndexOf('@')
         return separatorIndex < 0 ? clsRef : clsRef.substring(separatorIndex + 1)
     }
 
-    static __accessCache(key, T, ...args){
-        if(!Type.__cache.has(key) ){
-            Type.__cache.set(key, Object.freeze(new T(...args)))
-        }
-        return Type.__cache.get(key)
+    static __sameClass(a, b){
+        if (a === b)
+            return true
+        return !!a?.meta?.uri && a.meta.uri === b?.meta?.uri
     }
 
-    static __resolveClass(name, typeLookup){
-        if (!(typeLookup instanceof TypeLookup)) {
-            throw new Error(`Type.fromJSON() needs a TypeLookup to resolve class "${name}".`)
-        }
-        const ctor = typeLookup.find(name)
-        if (!ctor) {
-            throw new Error(`Failed to find lookup type "${name}".`)
-        }
-        return ctor
+    static __isSubclass(a, b){
+        return Type.__sameClass(a, b)
+            || (typeof a === 'function' && typeof b === 'function' && a.prototype instanceof b)
     }
 
-    static fromJSON(data, typeLookup = null){
-        if (typeof data === 'string') {
-            return PrimitiveType.fromJSON(data, typeLookup)
-        }
-        
-        if (data && typeof data === 'object'){
-            switch (data._) {
-                case 'Generic': return GenericType.fromJSON(data, typeLookup)
-                case 'Function': return FunctionType.fromJSON(data, typeLookup)
-                case 'Object': return ObjectType.fromJSON(data, typeLookup)
-                case 'TypeVariable': return TypeVariable.fromJSON(data, typeLookup)
-                case 'Type':
-                    return Type.for(Type.__resolveClass(data.name, typeLookup))
-            }
-        }
-
-        throw new Error(`Type decoding: Unknown data type: ${data.toString()}`)
-    }
-
-    static typesFromJSON(data){
-        return [...new Set(Type.__collectTypes(data, []))]
-    }
-
-    static __collectTypes(data, out){
+    /**
+     * Decodes type JSON (§5). Every type class has this signature; this one dispatches on the `_` tag.
+     * @param {string | object} data
+     * @param {TypeLookup | null} [typeLookup] resolves class references to constructors.
+     * @param {Array<Map<string, TypeVariable>>} [scopes] the type parameters of the enclosing generics,
+     *     innermost last, for resolving `Var`s by name.
+     * @returns {Type}
+     */
+    static fromJSON(data, typeLookup = null, scopes = []){
         if (typeof data === 'string')
-            return out
+            return PrimitiveType.fromJSON(data)
+        return Type.kindFromString(data?._).fromJSON(data, typeLookup, scopes)
+    }
 
-        if (data && typeof data === 'object'){
-            switch (data._) {
-                case 'Generic': return GenericType.typesFromJSON(data, out)
-                case 'Function': return FunctionType.typesFromJSON(data, out)
-                case 'Object': return ObjectType.typesFromJSON(data, out)
-                case 'TypeVariable': return TypeVariable.typesFromJSON(data, out)
-                case 'Type':
-                    out.push(data.name)
-                    return out
-            }
+    /**
+     * The class references (`Type.classReference(ctor)`: uris or names) in type JSON, without decoding
+     * it: every `ctor` and every string `head`. Callers use them to build the `TypeLookup` for
+     * `fromJSON`.
+     * @param {string | object} data
+     * @returns {string[]} deduplicated.
+     */
+    static classReferencesInJSON(data){
+        return typeof data === 'string' ? [] : [...new Set(Type.kindFromString(data?._).classReferencesInJSON(data))]
+    }
+
+    /**
+     * The type class for a JSON `_` tag (§5). Primitives are plain strings and have no tag.
+     * @param {string} tag
+     * @returns {typeof Type}
+     * @throws when the tag is unknown.
+     */
+    static kindFromString(tag){
+        switch (tag){
+            case 'Object'  : return ObjectType
+            case 'Function': return FunctionType
+            case 'Applied' : return AppliedType
+            case 'Var'     : return TypeVariable
+            default        : throw new Error(`Type decoding: unknown type ${JSON.stringify(tag)}.`)
         }
-
-        throw new Error(`Type decoding: Unknown data type: ${data.toString()}`)
     }
 }
 
-Type.__cache = new Map()
-
+/**
+ * `number`, `string`, `boolean`, `bigint`, `symbol`, `null`, `undefined` and `any`. Each is a unique
+ * instance on `Type` (`Type.number`, …), identified by its `Symbol.for('primitive:…')`.
+ */
 export class PrimitiveType extends Type{
-    constructor(ref){ 
-        super(ref) 
+    static symbols = {
+        number   : Symbol.for('primitive:number'),
+        string   : Symbol.for('primitive:string'),
+        boolean  : Symbol.for('primitive:boolean'),
+        bigint   : Symbol.for('primitive:bigint'),
+        symbol   : Symbol.for('primitive:symbol'),
+        null     : Symbol.for('primitive:null'),
+        undefined: Symbol.for('primitive:undefined'),
+        any      : Symbol.for('primitive:any')
     }
 
-    static for(id){ 
-        return Type.__accessCache(id, PrimitiveType, id)
+    constructor(symbol){
+        super()
+        this.symbol = symbol
+        this.name = symbol.description.slice('primitive:'.length)
     }
 
-    key(){
-        return this.ref.description
+    /**
+     * @param {symbol} symbol one of `PrimitiveType.symbols`.
+     * @returns {PrimitiveType} the unique instance, the same as `Type.number` etc.
+     */
+    static for(symbol){
+        const primitive = typeof symbol === 'symbol' ? Type[symbol.description?.slice('primitive:'.length)] : null
+        if (!(primitive instanceof PrimitiveType) || primitive.symbol !== symbol)
+            throw new Error(`Unknown primitive ${String(symbol)}.`)
+        return primitive
     }
 
-    toJSON(){ return this.ref.description }
-    classRef(){ return null }
-
-    static fromJSON(data){
-        const sym = PRIMITIVE[data.replaceAll('primitive:', '')]
-        if (!sym) 
-            throw new Error(`Unknown primitive "${data}"`);
-        return PrimitiveType.for(sym)
-    }
-
-    matches(value) {
-        switch (this) {
-            case Type.number   : return typeof value === 'number'
-            case Type.string   : return typeof value === 'string'
-            case Type.boolean  : return typeof value === 'boolean'
-            case Type.bigint   : return typeof value === 'bigint'
-            case Type.symbol   : return typeof value === 'symbol'
-            case Type.null     : return value === null
-            case Type.undefined: return value === undefined
-            case Type.any      : return true
-            default            : return false
+    matches(value){
+        switch (this.name) {
+            case 'null'     : return value === null
+            case 'undefined': return value === undefined
+            case 'any'      : return true
+            default         : return typeof value === this.name
         }
     }
 
-    __isAssignableToImpl(target){ 
-        return target instanceof PrimitiveType && this === target
+    toString(){ return this.name }
+    toJSON(){ return this.name }
+
+    static fromJSON(name){
+        if (!Object.hasOwn(PrimitiveType.symbols, name))
+            throw new Error(`Unknown primitive "${name}".`)
+        return PrimitiveType.for(PrimitiveType.symbols[name])
     }
-
-    toString(){ return String(this.ref.description).replace(/^primitive:/, '') }
 }
 
-for (const k of Object.keys(PRIMITIVE)) {
-    Type[k] = PrimitiveType.for(PRIMITIVE[k])
-}
-Object.freeze(Type)
+for (const [name, symbol] of Object.entries(PrimitiveType.symbols))
+    Object.defineProperty(Type, name, { value: new PrimitiveType(symbol), enumerable: true })
 
+/**
+ * A type parameter of a generic definition. A name with an identity: two definitions' `T` are
+ * different variables.
+ */
 export class TypeVariable extends Type{
-    constructor(name, scope = null){
-        super(null)
+
+    /**
+     * Created only by generic builders (`forGeneric`, `forGenericClass`).
+     * @param {string} name
+     */
+    constructor(name){
+        super()
         this.name = String(name)
-        this.scope = scope == null ? null : String(scope)
     }
 
-    static createKey(name, scope){
-        return scope == null ? `:${name}` : `:${scope}#${name}`
+    undeclaredVariables(){ return new Set([this]) }
+
+
+    matches(_value){ return true }
+
+    toString(){ return this.name }
+    toJSON(){ return { _: 'Var', name: this.name } }
+
+    /**
+     * Resolves against the innermost enclosing generic that declares the name.
+     * @param {{ name: string }} data
+     * @param {TypeLookup | null} [_typeLookup]
+     * @param {Array<Map<string, TypeVariable>>} [scopes]
+     * @returns {TypeVariable}
+     */
+    static fromJSON(data, _typeLookup = null, scopes = []){
+        for (let i = scopes.length - 1; i >= 0; --i){
+            const found = scopes[i].get(data.name)
+            if (found)
+                return found
+        }
+        throw new Error(`Type decoding: type variable "${data.name}" is not declared by an enclosing generic.`)
     }
 
-    static for(name, scope = null){
-        return Type.__accessCache(TypeVariable.createKey(name, scope), TypeVariable, name, scope)
+    static classReferencesInJSON(){ return [] }
+}
+
+/**
+ * A class type (`ctor` set; one per constructor) or a structural type (`fields`, optional `name`).
+ * Generic when `typeParams` isn't empty.
+ */
+export class ObjectType extends Type{
+    /** @type {WeakMap<Function, ObjectType>} one class type per constructor. */
+    static __classTypeCache = new WeakMap()
+
+    /** Keeps `fields` and `typeParams` as given; the factories copy objects that come from callers. */
+    constructor(ctor, fields, name = null, typeParams = []){
+        super()
+        this.ctor = ctor
+        this.name = name
+        this.typeParams = typeParams
+        this.fields = fields
     }
 
-    static fromJSON(data){
-        return TypeVariable.for(data.name, data.scope ?? null)
+    /**
+     * Declares the class type for `ctor`. If it's already declared, returns that one and ignores
+     * `fields`.
+     * @param {Function} ctor
+     * @param {Object<string, Type>} [fields]
+     * @returns {ObjectType}
+     */
+    static forClass(ctor, fields = {}){
+        const existing = ObjectType.__classTypeCache.get(ctor)
+        if (existing)
+            return existing
+        const type = new ObjectType(ctor, { ...fields })
+        ObjectType.__classTypeCache.set(ctor, type)
+        return type
     }
 
-    static typesFromJSON(_data, out = []){
-        return out
+    /**
+     * Declares `ctor` as a generic class. Generic classes declare themselves in their own module.
+     * @param {Function} ctor
+     * @param {string[]} names the type parameter names.
+     * @param {(...variables: TypeVariable[]) => Object<string, Type>} build returns the fields; it can
+     *     refer to the class itself.
+     * @returns {ObjectType}
+     * @throws when `ctor` is already declared without type parameters, or with a different count.
+     */
+    static forGenericClass(ctor, names, build){
+        const existing = ObjectType.__classTypeCache.get(ctor)
+        if (existing){
+            if (existing.typeParams.length === 0)
+                throw new Error(`${Type.className(ctor)} is already declared without type parameters.`)
+            if (existing.typeParams.length !== names.length)
+                throw new Error(`${Type.className(ctor)} is already declared with ${existing.typeParams.length} type parameter${existing.typeParams.length === 1 ? '' : 's'}.`)
+            return existing
+        }
+        if (!Array.isArray(names) || names.length === 0)
+            throw new Error('A generic definition needs at least one type parameter.')
+
+        const variables = names.map((name) => new TypeVariable(name))
+        const type = new ObjectType(ctor, {}, null, variables)
+        // Registered before `build` runs, so fields can refer to the class itself.
+        ObjectType.__classTypeCache.set(ctor, type)
+        try {
+            type.fields = build(...variables)
+        } catch (error){
+            ObjectType.__classTypeCache.delete(ctor)
+            throw error
+        }
+        return type
     }
 
-    key(){
-        return TypeVariable.createKey(this.name, this.scope)
+    /**
+     * A structural (interface) type.
+     * @param {Object<string, Type>} fields
+     * @param {{ name?: string }} [options]
+     * @returns {ObjectType}
+     */
+    static for(fields, { name = null } = {}){
+        return new ObjectType(null, { ...fields }, name)
     }
 
-    classRef(){
-        return null
+    /**
+     * A generic structural type.
+     * @param {string[]} names the type parameter names.
+     * @param {(...variables: TypeVariable[]) => Object<string, Type>} build returns the fields.
+     * @param {{ name?: string }} [options]
+     * @returns {ObjectType}
+     */
+    static forGeneric(names, build, { name = null } = {}){
+        if (!Array.isArray(names) || names.length === 0)
+            throw new Error('A generic definition needs at least one type parameter.')
+        const variables = names.map((typeParam) => new TypeVariable(typeParam))
+        return new ObjectType(null, build(...variables), name, variables)
     }
 
-    matches(_value){
+    /**
+     * Generic definitions are compared by renaming `other`'s type parameters to this one's, by position.
+     */
+    equals(other){
+        if (this === other)
+            return true
+        if (!(other instanceof ObjectType))
+            return false
+        if (this.ctor || other.ctor)
+            return !!this.ctor && !!other.ctor && Type.__sameClass(this.ctor, other.ctor)
+        if (this.name !== other.name || this.typeParams.length !== other.typeParams.length)
+            return false
+        const theirs = other.typeParams.length
+            ? TypeSpecialization.create(other.typeParams.map((v, index) => [v, this.typeParams[index]])).apply(other)
+            : other
+        const names = Object.keys(this.fields)
+        return names.length === Object.keys(theirs.fields).length
+            && names.every((name) => Object.hasOwn(theirs.fields, name) && this.fields[name].equals(theirs.fields[name]))
+    }
+
+    /** Class fields are closed declarations, so class types have none. */
+    undeclaredVariables(){
+        const result = new Set()
+        if (this.ctor)
+            return result
+        for (const type of Object.values(this.fields))
+            for (const v of type.undeclaredVariables())
+                result.add(v)
+        for (const v of this.typeParams)
+            result.delete(v)
+        return result
+    }
+
+    isAssignableTo(target){
+        if (super.isAssignableTo(target))
+            return true
+        if (!(target instanceof ObjectType))
+            return false
+        if (target.ctor)
+            return !!this.ctor && Type.__isSubclass(this.ctor, target.ctor)
+        // Structural target: every target field exists here and is assignable.
+        for (const [name, type] of Object.entries(target.fields))
+            if (!Object.hasOwn(this.fields, name) || !this.fields[name].isAssignableTo(type))
+                return false
+        return true
+    }
+
+    matches(value){
+        if (this.ctor)
+            return typeof this.ctor === 'function' && value instanceof this.ctor
+        if (value === null || (typeof value !== 'object' && typeof value !== 'function'))
+            return false
+        for (const [name, type] of Object.entries(this.fields))
+            if (!type.matches(value[name]))
+                return false
         return true
     }
 
     toString(){
-        return `:${this.name}`
+        const typeParams = this.typeParams.length ? `<${this.typeParams.map((v) => v.name).join(', ')}>` : ''
+        if (this.ctor)
+            return `${Type.className(this.ctor)}${typeParams}`
+        const body = Object.entries(this.fields).map(([k, v]) => `${k}:${v.toString()}`).join(', ')
+        return `${typeParams}{ ${body} }`
+    }
+
+    label(){
+        if (this.ctor)
+            return this.toString()
+        const typeParams = this.typeParams.length ? `<${this.typeParams.map((v) => v.name).join(', ')}>` : ''
+        if (this.name !== null)
+            return `${this.name}${typeParams}`
+        const body = Object.entries(this.fields).map(([k, v]) => `${k}:${v.label()}`).join(', ')
+        return `${typeParams}{ ${body} }`
     }
 
     toJSON(){
-        return this.scope == null
-            ? { _: 'TypeVariable', name: this.name }
-            : { _: 'TypeVariable', name: this.name, scope: this.scope }
-    }
-}
-
-export class GenericType extends Type{
-    constructor(ctor, params){ 
-        super(ctor)
-        this.params = Object.freeze(params.slice())
-    }
-
-    static createKey(ctor, args){
-        return `${Type.classReference(ctor)}<${args.map(a => a.key()).join(',')}>`
-    }
-
-    static for(ctor, ...args){
-        let ctorCache = GenericType.__genericCache.get(ctor)
-        if (!ctorCache) {
-            ctorCache = new Map()
-            GenericType.__genericCache.set(ctor, ctorCache)
-        }
-
-        const key = args.map((arg) => arg.key()).join(',')
-        if (!ctorCache.has(key)) {
-            ctorCache.set(key, Object.freeze(new GenericType(ctor, args)))
-        }
-        return ctorCache.get(key)
-    }
-
-    static fromJSON(data, typeLookup){
-        const ctor = Type.__resolveClass(data.name, typeLookup)
-        const params = (data.params || []).map(p => Type.fromJSON(p, typeLookup))
-        return GenericType.for(ctor, ...params)
-    }
-
-    static typesFromJSON(data, out = []){
-        out.push(data.name)
-        for (const param of data.params ?? []) {
-            Type.__collectTypes(param, out)
-        }
-        return out
-    }
-
-    toJSON(){ 
-        return { 
-            _: 'Generic', 
-            name: Type.classReference(this.ref), 
-            params: this.params.map(t => t.toJSON()) 
-        } 
-    }
-
-    key(){ return GenericType.createKey(this.ref, this.params) }
-
-    __isAssignableToImpl(target){ 
-        if (!(target instanceof GenericType) || !this.__sameClass(target))
-            return false
-        if (this.params.length !== target.params.length)
-            return false
-        return this.params.every((p, i) => p.isAssignableTo(target.params[i]))
-    }
-
-    matches(value) {
-        if (!(value instanceof this.ref)) 
-            return false
-        if (this.ref === Array){
-            const elemType = this.params[0]
-            return value.every(elem => elemType.matches(elem))
-        }
-        if (this.ref === Map){
-            const [keyT, valT] = this.params
-            for (const [k, v] of value.entries()) {
-                if (!keyT.matches(k) || !valT.matches(v)) 
-                    return false
-            }
-            return true
-        }
-        return true
-    }
-    toString(){ return `${Type.className(this.ref)}<${this.params.map(p => p.toString()).join(',')}>` }
-    label(){ return `${Type.className(this.ref)}<${this.params.map(p => p.label()).join(',')}>` }
-}
-
-GenericType.__genericCache = new WeakMap()
-
-
-export class FunctionType extends Type {
-
-    constructor(returnType, params, typeParameters = []){
-        super(Function)
-        this.returnType = returnType
-        this.params     = Object.freeze(params.slice())
-        this.typeParameters = Object.freeze(typeParameters.map(String))
-    }
-
-    static generateKey(params, returnType, typeParameters = []){
-        const paramKeys = params.map((p) =>
-            typeof p?.key === 'function' ? p.key() : String(p)
-        )
-        const returnKey = typeof returnType?.key === 'function'
-            ? returnType.key()
-            : String(returnType)
-        const base = `(${paramKeys.join(',')})=>${returnKey}`
-        return typeParameters.length ? `${base}|<${typeParameters.join(',')}>` : base
-    }
-
-    static for(returnType, ...params) {
-        const key = FunctionType.generateKey(params, returnType)
-        return Type.__accessCache(key, FunctionType, returnType, params, [])
-    }
-
-    static withParametersFor(names, returnType, ...params){
-        const typeParameters = [...names].map(String)
-        const key = FunctionType.generateKey(params, returnType, typeParameters)
-        return Type.__accessCache(key, FunctionType, returnType, params, typeParameters)
-    }
-
-    static fromJSON(data, lookup){
-        const paramTypes = data.params.map(o => Type.fromJSON(o, lookup))
-        const returnType = Type.fromJSON(data.return, lookup)
-        return data.typeParameters?.length
-            ? FunctionType.withParametersFor(data.typeParameters, returnType, ...paramTypes)
-            : FunctionType.for(returnType, ...paramTypes)
-    }
-
-    static typesFromJSON(data, out = []){
-        for (const param of data.params ?? []) {
-            Type.__collectTypes(param, out)
-        }
-        return Type.__collectTypes(data.return, out)
-    }
-
-    __isAssignableToImpl(target){
-        if (!(target instanceof FunctionType) ||
-            this.params.length !== target.params.length)
-            return false
-    
-        const paramsOk = this.params.every((p, i) => target.params[i].isAssignableTo(p))
-        const returnOk = this.returnType.isAssignableTo(target.returnType)
-        return paramsOk && returnOk
-    }
-    
-    key(){
-        return FunctionType.generateKey(this.params, this.returnType, this.typeParameters)
-    }
-
-    toJSON(){ 
-        const data = {
-            _: 'Function',
-            params: this.params.map(t => t.toJSON()),
-            return: this.returnType.toJSON()
-        }
-        if (this.typeParameters.length){
-            data.typeParameters = [...this.typeParameters]
+        const data = { _: 'Object' }
+        if (this.ctor)
+            data.ctor = Type.classReference(this.ctor)
+        if (this.name !== null)
+            data.name = this.name
+        if (this.typeParams.length)
+            data.typeParams = this.typeParams.map((v) => v.name)
+        if (!this.ctor || Object.keys(this.fields).length){
+            data.fields = {}
+            for (const [name, type] of Object.entries(this.fields))
+                data.fields[name] = type.toJSON()
         }
         return data
     }
 
-    get isGenericDeclaration(){
-        return this.typeParameters.length > 0
-    }
-
-    matches(fn) {
-        if (typeof fn !== 'function')
-            return false
-
-        const sig = fn[FunctionType.__sigSym]
-        if (!sig) 
-            return false
-    
-        if (sig.paramTypes.length !== this.paramTypes.length)
-            return false
-        for (let i = 0; i < sig.paramTypes.length; ++i){
-            if (sig.paramTypes[i] !== this.paramTypes[i]) 
-                return false
+    static fromJSON(data, typeLookup = null, scopes = []){
+        const names = data.typeParams ?? []
+        // The fields, decoded with `variables` as the innermost scope.
+        const fieldsWith = (variables) => {
+            let fieldScopes = scopes
+            if (variables.length){
+                const scope = new Map()
+                for (const variable of variables)
+                    scope.set(variable.name, variable)
+                fieldScopes = [...scopes, scope]
+            }
+            const fields = {}
+            for (const [name, type] of Object.entries(data.fields ?? {}))
+                fields[name] = Type.fromJSON(type, typeLookup, fieldScopes)
+            return fields
         }
-        return sig.returnType === this.returnType
+
+        if (data.ctor){
+            if (!(typeLookup instanceof TypeLookup))
+                throw new Error(`Type.fromJSON() needs a TypeLookup to resolve class "${data.ctor}".`)
+            const ctor = typeLookup.find(data.ctor)
+            if (!ctor)
+                throw new Error(`Failed to find lookup type "${data.ctor}".`)
+            const existing = ObjectType.__classTypeCache.get(ctor)
+            if (existing){
+                if (existing.typeParams.length !== names.length)
+                    throw new Error(`${Type.className(ctor)} takes ${existing.typeParams.length} type parameter${existing.typeParams.length === 1 ? '' : 's'}, got ${names.length}.`)
+                return existing
+            }
+            // A generic class goes through `forGenericClass`, which registers it before its fields are
+            // decoded, so they can refer to the class itself.
+            return names.length
+                ? ObjectType.forGenericClass(ctor, names, (...variables) => fieldsWith(variables))
+                : ObjectType.forClass(ctor, fieldsWith([]))
+        }
+
+        const typeParams = []
+        for (const name of names)
+            typeParams.push(new TypeVariable(name))
+        return new ObjectType(null, fieldsWith(typeParams), data.name ?? null, typeParams)
     }
 
-    toString() {
-        const ps = this.params.map(p => p.toString()).join(', ')
-        return `(${ps}) => ${this.returnType.toString()}`
-    }
-
-    label() {
-        const ps = this.params.map(p => p.label()).join(', ')
-        return `(${ps}) => ${this.returnType.label()}`
+    static classReferencesInJSON(data){
+        const references = data.ctor ? [data.ctor] : []
+        for (const type of Object.values(data.fields ?? {}))
+            references.push(...Type.classReferencesInJSON(type))
+        return references
     }
 }
 
+/**
+ * A function signature: `params` and `returnType`. Generic when `typeParams` isn't empty.
+ */
+export class FunctionType extends Type{
+
+    /** Keeps `params` and `typeParams` as given. */
+    constructor(returnType, params, typeParams = []){
+        super()
+        this.typeParams = typeParams
+        this.params = params
+        this.returnType = returnType
+    }
+
+    /**
+     * @param {Type} returnType
+     * @param {...Type} params
+     * @returns {FunctionType}
+     */
+    static for(returnType, ...params){
+        return new FunctionType(returnType, params)
+    }
+
+    /**
+     * A generic function type.
+     * @param {string[]} names the type parameter names.
+     * @param {(...variables: TypeVariable[]) => FunctionType} build returns the signature, a
+     *     non-generic `FunctionType` over the variables.
+     * @returns {FunctionType}
+     */
+    static forGeneric(names, build){
+        if (!Array.isArray(names) || names.length === 0)
+            throw new Error('A generic definition needs at least one type parameter.')
+        const variables = names.map((name) => new TypeVariable(name))
+        const signature = build(...variables)
+        if (!(signature instanceof FunctionType) || signature.typeParams.length)
+            throw new Error('FunctionType.forGeneric() expects the builder to return a non-generic FunctionType.')
+        return new FunctionType(signature.returnType, signature.params, variables)
+    }
+
+    /**
+     * Generic definitions are compared by renaming `other`'s type parameters to this one's, by position.
+     */
+    equals(other){
+        if (this === other)
+            return true
+        if (!(other instanceof FunctionType)
+            || this.typeParams.length !== other.typeParams.length
+            || this.params.length !== other.params.length)
+            return false
+        const theirs = other.typeParams.length
+            ? TypeSpecialization.create(other.typeParams.map((v, index) => [v, this.typeParams[index]])).apply(other)
+            : other
+        return this.params.every((param, index) => param.equals(theirs.params[index]))
+            && this.returnType.equals(theirs.returnType)
+    }
+
+    undeclaredVariables(){
+        const result = new Set(this.returnType.undeclaredVariables())
+        for (const param of this.params)
+            for (const v of param.undeclaredVariables())
+                result.add(v)
+        for (const v of this.typeParams)
+            result.delete(v)
+        return result
+    }
+
+    isAssignableTo(target){
+        if (super.isAssignableTo(target))
+            return true
+        if (!(target instanceof FunctionType) || this.params.length !== target.params.length)
+            return false
+        return this.params.every((param, index) => target.params[index].isAssignableTo(param))
+            && this.returnType.isAssignableTo(target.returnType)
+    }
+
+    /** Signatures can't be checked at runtime, so any function matches. */
+    matches(value){ return typeof value === 'function' }
+
+    toString(){
+        const typeParams = this.typeParams.length ? `<${this.typeParams.map((v) => v.name).join(', ')}>` : ''
+        const ps = this.params.map((p) => p.toString()).join(', ')
+        return `${typeParams}(${ps}) => ${this.returnType.toString()}`
+    }
+
+    label(){
+        const typeParams = this.typeParams.length ? `<${this.typeParams.map((v) => v.name).join(', ')}>` : ''
+        const ps = this.params.map((p) => p.label()).join(', ')
+        return `${typeParams}(${ps}) => ${this.returnType.label()}`
+    }
+
+    toJSON(){
+        const data = { _: 'Function' }
+        if (this.typeParams.length)
+            data.typeParams = this.typeParams.map((v) => v.name)
+        data.params = this.params.map((type) => type.toJSON())
+        data.return = this.returnType.toJSON()
+        return data
+    }
+
+    static fromJSON(data, typeLookup = null, scopes = []){
+        const typeParams = []
+        let signatureScopes = scopes
+        if (data.typeParams?.length){
+            const scope = new Map()
+            for (const name of data.typeParams){
+                const variable = new TypeVariable(name)
+                typeParams.push(variable)
+                scope.set(name, variable)
+            }
+            signatureScopes = [...scopes, scope]
+        }
+        const params = []
+        for (const type of data.params ?? [])
+            params.push(Type.fromJSON(type, typeLookup, signatureScopes))
+        return new FunctionType(Type.fromJSON(data.return, typeLookup, signatureScopes), params, typeParams)
+    }
+
+    static classReferencesInJSON(data){
+        const references = []
+        for (const type of data.params ?? [])
+            references.push(...Type.classReferencesInJSON(type))
+        references.push(...Type.classReferencesInJSON(data.return))
+        return references
+    }
+}
+
+/**
+ * A use of a generic definition (`head`) with type arguments (`args`), such as `Array<number>`.
+ */
+export class AppliedType extends Type{
+    /** Keeps `args` as given. */
+    constructor(head, args){
+        super()
+        this.head = head
+        this.args = args
+    }
+
+    /**
+     * A use of a generic: `AppliedType.for(Array, Type.number)` is `Array<number>`.
+     * @param {Function | ObjectType | FunctionType} head a generic class's constructor, or a generic
+     *     definition.
+     * @param {...Type} args one per type parameter.
+     * @returns {AppliedType}
+     * @throws when the head isn't generic or the arity is wrong.
+     */
+    static for(head, ...args){
+        if (!(head instanceof Type)){
+            const declared = typeof head === 'function' || (head && typeof head === 'object') ? ObjectType.__classTypeCache.get(head) : null
+            if (!declared)
+                throw new Error(`${head?.name ?? String(head)} is not generic.`)
+            head = declared
+        }
+        if (!(head instanceof ObjectType || head instanceof FunctionType) || head.typeParams.length === 0)
+            throw new Error(`${head.label()} is not generic.`)
+        if (args.length !== head.typeParams.length)
+            throw new Error(`${head.label().replace(/<.*$/, '')} takes ${head.typeParams.length} type parameter${head.typeParams.length === 1 ? '' : 's'}, got ${args.length}.`)
+        if (!args.every((arg) => arg instanceof Type))
+            throw new TypeError('AppliedType.for() expects Type arguments.')
+        return new AppliedType(head, args)
+    }
+
+    /**
+     * The head's fields with the args substituted in. Not cached.
+     * @returns {Object<string, Type>}
+     */
+    fields(){
+        const spec = TypeSpecialization.create(this.head.typeParams.map((v, index) => [v, this.args[index]]))
+        const fields = {}
+        for (const [name, type] of Object.entries(this.head.fields ?? {}))
+            fields[name] = spec.apply(type)
+        return fields
+    }
+
+    equals(other){
+        if (this === other)
+            return true
+        return other instanceof AppliedType
+            && this.head.equals(other.head)
+            && this.args.length === other.args.length
+            && this.args.every((arg, index) => arg.equals(other.args[index]))
+    }
+
+
+    undeclaredVariables(){
+        const result = new Set(this.head.undeclaredVariables())
+        for (const arg of this.args)
+            for (const v of arg.undeclaredVariables())
+                result.add(v)
+        return result
+    }
+
+    isAssignableTo(target){
+        if (super.isAssignableTo(target))
+            return true
+        if (target instanceof AppliedType)
+            return this.head.equals(target.head) && this.args.every((arg, index) => arg.isAssignableTo(target.args[index]))
+        if (!(target instanceof ObjectType))
+            return false
+        if (target.ctor)
+            return !!this.head.ctor && Type.__isSubclass(this.head.ctor, target.ctor)
+        // Structural target: compare through the substituted fields.
+        return this.head instanceof ObjectType && new ObjectType(null, this.fields()).isAssignableTo(target)
+    }
+
+    /**
+     * A class head checks `instanceof` only: the contents of a generic class (including `Array`,
+     * `Set` and `Map` elements) aren't checked against the args. A structural head checks the
+     * substituted fields.
+     */
+    matches(value){
+        if (this.head instanceof FunctionType)
+            return typeof value === 'function'
+        if (!this.head.ctor)
+            return new ObjectType(null, this.fields()).matches(value)
+        return this.head.matches(value)
+    }
+
+    toString(){
+        const head = this.head.ctor
+            ? Type.className(this.head.ctor)
+            : this.head.name ? this.head.name : `(${this.head.toString()})`
+        return `${head}<${this.args.map((a) => a.toString()).join(',')}>`
+    }
+
+    label(){
+        const head = this.head.ctor
+            ? Type.className(this.head.ctor)
+            : this.head.name ? this.head.name : `(${this.head.label()})`
+        return `${head}<${this.args.map((a) => a.label()).join(',')}>`
+    }
+
+    toJSON(){
+        return {
+            _: 'Applied',
+            head: this.head.ctor ? Type.classReference(this.head.ctor) : this.head.toJSON(),
+            args: this.args.map((type) => type.toJSON())
+        }
+    }
+
+    static fromJSON(data, typeLookup = null, scopes = []){
+        const args = (data.args ?? []).map((type) => Type.fromJSON(type, typeLookup, scopes))
+        if (typeof data.head !== 'string')
+            return AppliedType.for(Type.fromJSON(data.head, typeLookup, scopes), ...args)
+
+        if (!(typeLookup instanceof TypeLookup))
+            throw new Error(`Type.fromJSON() needs a TypeLookup to resolve class "${data.head}".`)
+        const ctor = typeLookup.find(data.head)
+        if (!ctor)
+            throw new Error(`Failed to find lookup type "${data.head}".`)
+        if (!ObjectType.__classTypeCache.has(ctor)){
+            // Placeholder classes are declared on first use, with the arity they're used with.
+            const names = args.length === 1 ? ['T'] : args.map((_, index) => `T${index + 1}`)
+            ObjectType.forGenericClass(ctor, names, () => ({}))
+        }
+        return AppliedType.for(ctor, ...args)
+    }
+
+    static classReferencesInJSON(data){
+        const references = typeof data.head === 'string' ? [data.head] : Type.classReferencesInJSON(data.head)
+        for (const type of data.args ?? [])
+            references.push(...Type.classReferencesInJSON(type))
+        return references
+    }
+}
+
+/**
+ * Thrown by `TypeSpecialization.infer` and `merge` when a variable would be bound to two incompatible
+ * types. `specialization` holds the bindings kept, and `conflicts` lists each
+ * `{ variable, existing, actual }`.
+ */
 export class TypeSpecializationConflictError extends Error{
     constructor(message, { specialization = null, conflicts = [] } = {}){
         super(message)
@@ -421,379 +767,198 @@ export class TypeSpecializationConflictError extends Error{
     }
 }
 
-export class AppliedTypeSpecialization{
-    constructor(type, residuals = []){
-        this.type = type
-        this.residuals = new Set(residuals)
-        Object.freeze(this)
-    }
-
-    static of(type, applied = []){
-        return new AppliedTypeSpecialization(
-            type,
-            applied.flatMap((entry) => [...entry.residuals])
-        )
-    }
-
-    get hasResiduals(){
-        return this.residuals.size > 0
-    }
-}
-
+/**
+ * An immutable map from `TypeVariable` to `Type`.
+ */
 export class TypeSpecialization{
     constructor(entries){
-        this._entries    = new Map(entries)
-        this._applyCache = new Map()
-        Object.freeze(this)
+        this._entries = new Map(entries)
     }
 
+    /**
+     * @param {Array<[TypeVariable, Type]>} [entries]
+     * @returns {TypeSpecialization}
+     */
     static create(entries = []){
+        for (const [variable, type] of entries){
+            if (!(variable instanceof TypeVariable))
+                throw new TypeError('TypeSpecialization entries are keyed by TypeVariable.')
+            if (!(type instanceof Type))
+                throw new TypeError(`TypeSpecialization binds ${variable.name} to a non-Type value.`)
+        }
         return new TypeSpecialization(entries)
     }
 
-    get size(){
-        return this._entries.size
+    get size(){ return this._entries.size }
+    get isEmpty(){ return this._entries.size === 0 }
+
+    has(variable){ return this._entries.has(variable) }
+    get(variable){ return this._entries.get(variable) ?? null }
+    variables(){ return [...this._entries.keys()] }
+    entries(){ return [...this._entries.entries()] }
+
+    with(variable, type){
+        return TypeSpecialization.create([...this._entries, [variable, type]])
     }
 
-    get isEmpty(){
-        return this._entries.size === 0
-    }
-
-    has(name){
-        return this._entries.has(String(name))
-    }
-
-    get(name){
-        return this._entries.get(String(name)) ?? null
-    }
-
-    names(){
-        return [...this._entries.keys()]
-    }
-
-    entries(){
-        return [...this._entries.entries()]
-    }
-
-    with(name, type){
-        return TypeSpecialization.create([...this._entries, [String(name), type]])
-    }
-
+    /**
+     * Combines two specializations. A variable bound in both keeps this one's binding when the other's
+     * is assignable to it.
+     * @param {TypeSpecialization} other
+     * @returns {TypeSpecialization}
+     * @throws {TypeSpecializationConflictError} when a binding conflicts.
+     */
     merge(other){
         if (!(other instanceof TypeSpecialization))
             throw new TypeError('TypeSpecialization.merge(other) expects a TypeSpecialization.')
         if (other.isEmpty) return this
         if (this.isEmpty) return other
 
-        const entries = [...this._entries]
+        const entries = new Map(this._entries)
         const conflicts = []
-
-        for (const [name, actual] of other.entries()){
-            const existing = this.get(name)
-            if (!existing){
-                entries.push([name, actual])
-                continue
-            }
-            if (existing.key() === actual.key()) continue
-            if (actual.isAssignableTo(existing)) continue
-            conflicts.push({ name, existing, actual })
+        for (const [variable, actual] of other.entries()){
+            const existing = entries.get(variable)
+            if (!existing)
+                entries.set(variable, actual)
+            else if (!actual.isAssignableTo(existing))
+                conflicts.push({ variable, existing, actual })
         }
 
         const merged = TypeSpecialization.create(entries)
-        if (conflicts.length) {
+        if (conflicts.length){
+            const conflict = conflicts[0]
             throw new TypeSpecializationConflictError(
-                TypeSpecialization.__conflictMessage(conflicts[0]),
+                `Type variable ${conflict.variable.name} is already bound to ${conflict.existing.toString()}; cannot also bind ${conflict.actual.toString()}.`,
                 { specialization: merged, conflicts }
             )
         }
         return merged
     }
 
-    key(){
-        return this.entries().map(([name, type]) => `${name}=${type.key()}`).join(';')
-    }
-
+    /**
+     * `type` with the bound variables replaced. A generic definition drops the type parameters this
+     * binds. Check `undeclaredVariables()` on the result for leftovers.
+     * @param {Type} type
+     * @returns {Type} `type` itself when nothing changed.
+     */
     apply(type){
-        if (!(type instanceof Type))
-            return new AppliedTypeSpecialization(type)
-
-        const key = type.key()
-        if (!this._applyCache.has(key)){
-            this._applyCache.set(key, this.__substitute(type))
+        if (this.isEmpty)
+            return type
+        if (type instanceof TypeVariable)
+            return this.get(type) ?? type
+        if (type instanceof FunctionType){
+            const returnType = this.apply(type.returnType)
+            const params = type.params.map((param) => this.apply(param))
+            const typeParams = type.typeParams.filter((v) => !this.has(v))
+            if (typeParams.length === type.typeParams.length
+                && returnType === type.returnType
+                && params.every((param, index) => param === type.params[index]))
+                return type
+            return new FunctionType(returnType, params, typeParams)
         }
-        return this._applyCache.get(key)
-    }
-
-    toJSON(){
-        return {
-            _: 'TypeSpecialization',
-            entries: this.entries().map(([name, type]) => [name, type.toJSON()])
+        if (type instanceof AppliedType){
+            const head = this.apply(type.head)
+            const args = type.args.map((arg) => this.apply(arg))
+            if (head === type.head && args.every((arg, index) => arg === type.args[index]))
+                return type
+            return new AppliedType(head, args)
         }
+        if (type instanceof ObjectType && !type.ctor){
+            const fields = {}
+            let changed = false
+            for (const [name, fieldType] of Object.entries(type.fields)){
+                fields[name] = this.apply(fieldType)
+                changed ||= fields[name] !== fieldType
+            }
+            const typeParams = type.typeParams.filter((v) => !this.has(v))
+            if (!changed && typeParams.length === type.typeParams.length)
+                return type
+            return new ObjectType(null, fields, type.name, typeParams)
+        }
+        // Primitives, and class types: their fields are closed declarations.
+        return type
     }
 
-    static fromJSON(data, lookup = null){
-        return TypeSpecialization.create(
-            (data?.entries ?? []).map(([name, type]) => [name, Type.fromJSON(type, lookup)])
-        )
-    }
-
+    /**
+     * Binds the variables in `declared` by walking it together with `actual` (§4).
+     * @param {Type} declared
+     * @param {Type} actual
+     * @returns {TypeSpecialization}
+     * @throws {TypeSpecializationConflictError} when a variable would be bound to two incompatible types.
+     */
     static infer(declared, actual){
-        const conflicts = []
-        const specialization = TypeSpecialization.__infer(
-            declared,
-            actual,
-            TypeSpecialization.create(),
-            conflicts
-        )
-        if (conflicts.length) {
+        const { bindings, conflicts } = TypeSpecialization.__inferRecurse(declared, actual)
+        const specialization = TypeSpecialization.create(bindings)
+        if (conflicts.length){
+            const conflict = conflicts[0]
             throw new TypeSpecializationConflictError(
-                TypeSpecialization.__conflictMessage(conflicts[0]),
+                `Type variable ${conflict.variable.name} is already bound to ${conflict.existing.toString()}; cannot also bind ${conflict.actual.toString()}.`,
                 { specialization, conflicts }
             )
         }
         return specialization
     }
 
-    static __infer(declared, actual, specialization, conflicts){
-        if (!(declared instanceof Type) || !(actual instanceof Type)) {
-            return specialization
+    /**
+     * The recursive step of `infer`: binds each variable in `declared` to the type at the same spot in
+     * `actual`. It recurses into the parts that match (same-head applied types, functions with the
+     * same arity, and the fields a structural type shares with `actual`) and merges what they bind:
+     * a variable bound twice keeps its first binding when the second is assignable to it, and records
+     * a conflict otherwise.
+     * @param {Type} declared
+     * @param {Type} actual
+     * @returns {{ bindings: Map<TypeVariable, Type>,
+     *     conflicts: Array<{ variable: TypeVariable, existing: Type, actual: Type }> }}
+     */
+    static __inferRecurse(declared, actual){
+        if (declared instanceof TypeVariable){
+            const unknown = actual === Type.any || actual.undeclaredVariables().size > 0
+            return { bindings: new Map(unknown ? [] : [[declared, actual]]), conflicts: [] }
         }
 
-        if (declared instanceof TypeVariable) {
-            if (actual === Type.any || TypeSpecialization.create().apply(actual).hasResiduals) {
-                return specialization
+        const parts = []
+        if (declared instanceof AppliedType){
+            if (actual instanceof AppliedType && declared.head.equals(actual.head))
+                for (let i = 0; i < declared.args.length; ++i)
+                    parts.push([declared.args[i], actual.args[i]])
+        } else if (declared instanceof FunctionType){
+            if (actual instanceof FunctionType && actual.params.length === declared.params.length){
+                for (let i = 0; i < declared.params.length; ++i)
+                    parts.push([declared.params[i], actual.params[i]])
+                parts.push([declared.returnType, actual.returnType])
             }
+        } else if (declared instanceof ObjectType && !declared.ctor){
+            const fields = actual instanceof ObjectType
+                ? actual.fields
+                : actual instanceof AppliedType && actual.head instanceof ObjectType ? actual.fields() : null
+            if (fields)
+                for (const [name, type] of Object.entries(declared.fields))
+                    if (Object.hasOwn(fields, name))
+                        parts.push([type, fields[name]])
+        }
 
-            const existing = specialization.get(declared.name)
-            if (!existing) {
-                return specialization.with(declared.name, actual)
+        const bindings = new Map()
+        const conflicts = []
+        for (const [declaredPart, actualPart] of parts){
+            const part = TypeSpecialization.__inferRecurse(declaredPart, actualPart)
+            conflicts.push(...part.conflicts)
+            for (const [variable, type] of part.bindings){
+                const existing = bindings.get(variable)
+                if (!existing)
+                    bindings.set(variable, type)
+                else if (!type.isAssignableTo(existing))
+                    conflicts.push({ variable, existing, actual: type })
             }
-            if (existing.key() === actual.key()) {
-                return specialization
-            }
-            if (actual.isAssignableTo(existing)) {
-                return specialization
-            }
-            conflicts.push({ name: declared.name, existing, actual })
-            return specialization
         }
-
-        if (
-            declared instanceof GenericType
-            && actual instanceof GenericType
-            && declared.classRef() === actual.classRef()
-            && declared.params.length === actual.params.length
-        ) {
-            let next = specialization
-            declared.params.forEach((param, index) => {
-                next = TypeSpecialization.__infer(param, actual.params[index], next, conflicts)
-            })
-            return next
-        }
-
-        if (
-            declared instanceof FunctionType
-            && actual instanceof FunctionType
-            && declared.params.length === actual.params.length
-        ) {
-            let next = specialization
-            declared.params.forEach((param, index) => {
-                next = TypeSpecialization.__infer(param, actual.params[index], next, conflicts)
-            })
-            return TypeSpecialization.__infer(declared.returnType, actual.returnType, next, conflicts)
-        }
-
-        if (declared instanceof ObjectType && actual instanceof ObjectType) {
-            let next = specialization
-            Object.entries(declared.fields ?? {}).forEach(([fieldName, fieldType]) => {
-                if (!Object.prototype.hasOwnProperty.call(actual.fields ?? {}, fieldName)) {
-                    return
-                }
-                next = TypeSpecialization.__infer(fieldType, actual.fields[fieldName], next, conflicts)
-            })
-            return next
-        }
-
-        return specialization
-    }
-
-    static __conflictMessage(conflict){
-        return `Type variable ${conflict.name} is already bound to ${conflict.existing.toString()}; cannot also bind ${conflict.actual.toString()}.`
-    }
-
-    __substitute(type){
-        if (type instanceof TypeVariable){
-            const bound = this.get(type.name)
-            return bound
-                ? new AppliedTypeSpecialization(bound)
-                : new AppliedTypeSpecialization(type, [type.name])
-        }
-
-        if (type instanceof GenericType){
-            const applied = type.params.map((param) => this.apply(param))
-            const params = applied.map((entry) => entry.type)
-            const changed = params.some((param, index) => param !== type.params[index])
-            return AppliedTypeSpecialization.of(
-                changed ? GenericType.for(type.ref, ...params) : type,
-                applied
-            )
-        }
-
-        if (type instanceof FunctionType){
-            const appliedParams = type.params.map((param) => this.apply(param))
-            const appliedReturn = this.apply(type.returnType)
-            const params = appliedParams.map((entry) => entry.type)
-            const returnType = appliedReturn.type
-            const remainingTypeParameters = type.typeParameters.filter((name) => !this.has(name))
-            const changed = returnType !== type.returnType
-                || params.some((param, index) => param !== type.params[index])
-                || remainingTypeParameters.length !== type.typeParameters.length
-            const substituted = !changed
-                ? type
-                : remainingTypeParameters.length
-                    ? FunctionType.withParametersFor(remainingTypeParameters, returnType, ...params)
-                    : FunctionType.for(returnType, ...params)
-            return AppliedTypeSpecialization.of(substituted, [...appliedParams, appliedReturn])
-        }
-
-        if (type instanceof ObjectType){
-            if (type.ctor){
-                return new AppliedTypeSpecialization(type)
-            }
-
-            const appliedFields = Object.entries(type.fields)
-                .map(([name, fieldType]) => [name, this.apply(fieldType)])
-            const fields = Object.fromEntries(
-                appliedFields.map(([name, entry]) => [name, entry.type])
-            )
-            const changed = Object.entries(type.fields)
-                .some(([name, fieldType]) => fields[name] !== fieldType)
-            return AppliedTypeSpecialization.of(
-                changed ? ObjectType.for(fields, type.meta) : type,
-                appliedFields.map(([, entry]) => entry)
-            )
-        }
-
-        return new AppliedTypeSpecialization(type)
+        return { bindings, conflicts }
     }
 }
-
-export class ObjectType extends Type{
-    constructor(ctor, fields, meta = {}) {
-      super(Object)
-      this.ctor = ctor
-      this.fields = Object.freeze({ ...fields })
-      this.meta = Object.freeze({ ...meta })
-    }
-
-    key(){
-        return this.ctor
-            ? Type.classReference(this.ctor)
-            : ObjectType.createKey(this.fields, this.meta)
-    }
-
-    static createKey(fields, meta = {}){
-        const key = '{' + Object.entries(fields).map(([k,v])=>`${k}:${v.key()}`).join(',') + '}'
-        return meta?.name ? `${meta.name}${key}` : key
-    }
-
-    static for(fields, meta){
-        const key = ObjectType.createKey(fields, meta)
-        return Type.__accessCache(key, ObjectType, null, fields, meta)
-    }
-
-    static forClass(ctor, fields, meta){
-        const key = ctor
-        return Type.__accessCache(key, ObjectType, ctor, fields, meta)
-    }
-
-    static fromJSON(data, typeLookup){
-        const fields = Object.fromEntries(
-            Object.entries(data.fields).map(([k, v]) => [k, Type.fromJSON(v, typeLookup)])
-        )
-        
-        if (data.ctor){
-            const ctor = Type.__resolveClass(data.ctor, typeLookup)
-            return ObjectType.forClass(ctor, fields, data.meta)
-        }
-        return ObjectType.for(fields, data.meta)
-    }
-
-    static typesFromJSON(data, out = []){
-        if (data.ctor) {
-            out.push(data.ctor)
-        }
-        for (const value of Object.values(data.fields ?? {})) {
-            Type.__collectTypes(value, out)
-        }
-        return out
-    }
-
-    isClass(){ return !!this.ctor }
-    isInterface(){ return !this.ctor }
-    classRef(){ return this.ctor ?? null }
-
-
-    __isAssignableToImpl(target){
-        if (this.ctor && target instanceof ObjectType && target.ctor){
-            if (this.__sameClass(target))
-                return true
-            return typeof this.ctor === 'function' && typeof target.ctor === 'function'
-                && this.ctor.prototype instanceof target.ctor
-        }
-        if (!(target instanceof ObjectType) )
-            return false
-
-        for (const [name, targetFieldType] of Object.entries(target.fields)){
-            const sourceFieldType = this.fields[name]
-            if (!sourceFieldType || !sourceFieldType.isAssignableTo(targetFieldType))
-                return false
-        }
-        return true
-    }
-
-    toJSON(){
-        const serialisedFields = Object.fromEntries(
-            Object.entries(this.fields).map(([k, v]) => [k, v.toJSON()])
-        )
-
-        return this.meta
-            ? this.ctor
-                ? { _ : 'Object', ctor: Type.classReference(this.ctor), fields: serialisedFields, meta: this.meta }
-                : { _ : 'Object', fields: serialisedFields, meta: this.meta }
-            : this.ctor
-                ? { _ : 'Object', ctor: Type.classReference(this.ctor), fields: serialisedFields }
-                : { _ : 'Object', fields: serialisedFields }
-    }
-
-    toString() {
-        const body = Object.entries(this.fields)
-            .map(([k,v]) => `${k}:${v.toString()}`).join(', ')
-        return this.ctor
-          ? `${this.ctor.name}{ ${body} }`
-          : `{ ${body} }`;
-    }
-
-    label() {
-        if (!this.ctor && this.meta.name) return this.meta.name
-        const body = Object.entries(this.fields)
-            .map(([k,v]) => `${k}:${v.label()}`).join(', ')
-        return this.ctor
-            ? `${this.ctor.name}{ ${body} }`
-            : `{ ${body} }`
-    }
-}
-
-
-export const ArrayType = { for: (param) => GenericType.for(Array, param) }
 
 export class TypeLookup{
 
-    /**
-     * Constructors available to every type lookup. Hosts may include these too,
-     * but no longer need to list built-ins such as Array.
-     */
     static builtins = [Array, Map, Set, Promise, Error, Date]
+
+    static builtinGenerics = [[Array, ['T']], [Set, ['T']], [Map, ['K', 'V']], [Promise, ['T']]]
 
     constructor(types){
         if (!Array.isArray(types)) {
@@ -811,3 +976,6 @@ export class TypeLookup{
         return new TypeLookup(list)
     }
 }
+
+for (const [ctor, names] of TypeLookup.builtinGenerics)
+    ObjectType.forGenericClass(ctor, names, () => ({}))
