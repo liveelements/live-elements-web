@@ -1,8 +1,10 @@
 import live-testspec
 
+import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import process from 'node:process'
 import { resolveTypes } from 'live-elements-core/compiler/type-resolver.mjs'
 import { AppliedType, FunctionType, ObjectType, Type } from 'live-elements-core/types.mjs'
 
@@ -33,6 +35,8 @@ instance typeResolverTest Spec{
             'export declare function mapTable<T, U>(t: Table<T>, f: (t: T) => U): Table<U>;',
             'export declare function promised(): Promise<number>;',
             'export declare function maybe(v: string | number): string;',
+            'export declare function esnext(d: Date, m: Map<string, number>): Promise<number>;',
+            'export declare function element(e: HTMLElement): void;',
         ].join('\n')
         typeResolverTest.fixturePath = path.join(dir, 'functions.d.ts')
         fs.writeFileSync(typeResolverTest.fixturePath, source)

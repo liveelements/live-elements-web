@@ -1,22 +1,44 @@
+import { createRequire } from 'node:module'
 import path from 'node:path'
-import ts from 'typescript'
 
 export class TypeResolver {
-    static defaultCompilerOptions = {
-        allowJs: true,
-        checkJs: false,
-        strict: true,
-        target: ts.ScriptTarget.ESNext,
-        module: ts.ModuleKind.NodeNext,
-        moduleResolution: ts.ModuleResolutionKind.NodeNext,
-        noEmit: true,
-        skipLibCheck: true,
-        types: [],
+    static __ts = null
+    static __defaultCompilerOptions = null
+
+    // Loaded on the first request, and synchronously: the compiler calls `resolveTypes` through N-API.
+    static ts() {
+        if (TypeResolver.__ts === null) {
+            TypeResolver.__ts = createRequire(import.meta.url)('typescript')
+        }
+        return TypeResolver.__ts
+    }
+
+    static get defaultCompilerOptions() {
+        if (TypeResolver.__defaultCompilerOptions === null) {
+            const ts = TypeResolver.ts()
+            TypeResolver.__defaultCompilerOptions = {
+                allowJs: true,
+                checkJs: false,
+                strict: true,
+                target: ts.ScriptTarget.ESNext,
+                module: ts.ModuleKind.NodeNext,
+                moduleResolution: ts.ModuleResolutionKind.NodeNext,
+                lib: ['lib.esnext.d.ts'],
+                noEmit: true,
+                skipLibCheck: true,
+                types: [],
+            }
+        }
+        return TypeResolver.__defaultCompilerOptions
     }
 
     constructor(settings = {}) {
         this.strictDiagnostics = settings.strictDiagnostics ?? true
-        this.compilerOptions = { ...TypeResolver.defaultCompilerOptions, ...settings.compilerOptions }
+        this.__compilerOptions = settings.compilerOptions
+    }
+
+    get compilerOptions() {
+        return { ...TypeResolver.defaultCompilerOptions, ...this.__compilerOptions }
     }
 
     static create(settings = {}) {
@@ -28,6 +50,7 @@ export class TypeResolver {
             return []
         }
 
+        const ts = TypeResolver.ts()
         const memoryFileMap = new Map()
         const requestSourcePaths = new Set()
         for (const request of requests) {
@@ -81,6 +104,7 @@ export class TypeResolver {
     }
 
     static resolveRequest(program, checker, request) {
+        const ts = TypeResolver.ts()
         const sourceFile = program.getSourceFile(path.resolve(request.sourcePath))
         if (!sourceFile) {
             throw new Error(`resolveTypes: Program missing source file ${request.sourcePath}`)
@@ -136,6 +160,7 @@ export class TypeResolver {
     }
 
     static toContractDiagnostic(diagnostic) {
+        const ts = TypeResolver.ts()
         return {
             severity: diagnostic.category === ts.DiagnosticCategory.Warning ? 'warning' : 'error',
             code: diagnostic.code === 2304 ? 'unresolved-identifier' : `ts${diagnostic.code}`,
@@ -144,6 +169,7 @@ export class TypeResolver {
     }
 
     static createCompilerHost(options, memoryFileMap) {
+        const ts = TypeResolver.ts()
         const host = ts.createCompilerHost(options, true)
         const originalFileExists = host.fileExists?.bind(host)
         const originalReadFile = host.readFile?.bind(host)
@@ -186,6 +212,7 @@ export class TypeResolver {
     }
 
     static findFunctionDeclaration(sourceFile, functionName) {
+        const ts = TypeResolver.ts()
         let declaration = null
 
         const visit = (node) => {
@@ -201,6 +228,7 @@ export class TypeResolver {
     }
 
     static typeToRuntimeExpr(type, context) {
+        const ts = TypeResolver.ts()
         const { checker, sourcePath, functionName, typeImports } = context
 
         if (type.flags & ts.TypeFlags.Any) {
