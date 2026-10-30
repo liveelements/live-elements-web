@@ -273,6 +273,25 @@ export class ObjectType extends Type{
     }
 
     /**
+     * A plain name is returned as it is.
+     * @param {string} name a structural type's `name`.
+     * @returns {string}
+     */
+    static nameOfUri(name){
+        return name.slice(name.lastIndexOf('@') + 1)
+    }
+
+    /**
+     * The LV import id
+     * @param {string} name a structural type's `name`.
+     * @returns {string|null}
+     */
+    static moduleOfUri(name){
+        const index = name.lastIndexOf('@')
+        return index > 0 ? name.slice(0, index) : null
+    }
+
+    /**
      * Declares the class type for `ctor`. If it's already declared, returns that one and ignores
      * `fields`.
      * @param {Function} ctor
@@ -417,7 +436,7 @@ export class ObjectType extends Type{
             return this.toString()
         const typeParams = this.typeParams.length ? `<${this.typeParams.map((v) => v.name).join(', ')}>` : ''
         if (this.name !== null)
-            return `${this.name}${typeParams}`
+            return `${ObjectType.nameOfUri(this.name)}${typeParams}`
         const body = Object.entries(this.fields).map(([k, v]) => `${k}:${v.label()}`).join(', ')
         return `${typeParams}{ ${body} }`
     }
@@ -708,14 +727,14 @@ export class AppliedType extends Type{
     toString(){
         const head = this.head.ctor
             ? Type.className(this.head.ctor)
-            : this.head.name ? this.head.name : `(${this.head.toString()})`
+            : this.head.name ? ObjectType.nameOfUri(this.head.name) : `(${this.head.toString()})`
         return `${head}<${this.args.map((a) => a.toString()).join(',')}>`
     }
 
     label(){
         const head = this.head.ctor
             ? Type.className(this.head.ctor)
-            : this.head.name ? this.head.name : `(${this.head.label()})`
+            : this.head.name ? ObjectType.nameOfUri(this.head.name) : `(${this.head.label()})`
         return `${head}<${this.args.map((a) => a.label()).join(',')}>`
     }
 

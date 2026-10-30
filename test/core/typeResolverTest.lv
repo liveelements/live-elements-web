@@ -2,49 +2,54 @@ import live-testspec
 
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import process from 'node:process'
-import { resolveTypes } from 'live-elements-core/compiler/type-resolver.mjs'
+import { fileURLToPath } from 'node:url'
+import compiler from 'live-elements-js-compiler'
+import PackagePath from 'live-elements-web-server/lib/package-path.cjs'
+import Txtar from 'live-elements-web-server/lib/core/txtar.mjs'
+import { load } from 'live-elements-core/compilerconfig.mjs'
+import { resolveTypes, TypeResolver } from 'live-elements-core/compiler/type-resolver.mjs'
 import { AppliedType, FunctionType, ObjectType, Type } from 'live-elements-core/types.mjs'
 
 instance typeResolverTest Spec{
     describe: 'TypeResolver'
-    fixturePath: null
+    fixtureRoot: null
 
-    fn fixture(){
-        if (typeResolverTest.fixturePath){
-            return typeResolverTest.fixturePath
+    // Extracts `_fixtures/<archive>.txtar` to a new directory. Specs run from build/, which has no
+    // package.json: the nearest one above is this package's.
+    fn extract(archive:string){
+        const packageRoot = path.dirname(PackagePath.findPackageJson(path.dirname(fileURLToPath(import.meta.url))))
+        const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'lv-type-resolver-')))
+        Txtar.parseFile(path.join(packageRoot, 'test/core/_fixtures', `${archive}.txtar`)).extract(dir)
+        return dir
+    }
+
+    // `_fixtures/type-resolver.txtar`, extracted once per run.
+    fn fixture(file:string){
+        if (!typeResolverTest.fixtureRoot){
+            typeResolverTest.fixtureRoot = typeResolverTest.extract('type-resolver')
         }
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lv-type-resolver-'))
-        const source = [
-            'export declare class Person { name: string }',
-            'export declare class Table<T> { rows: T[] }',
-            'export declare class Holder<T> { take(value: T): T }',
-            'export interface Contact { name: string }',
-            'export type Aliased = { name: string };',
-            'export declare function num(): number;',
-            'export declare function person(p: Person): Person;',
-            'export declare function nums(xs: number[]): number[];',
-            'export declare function table(t: Table<Contact>): void;',
-            'export declare function contact(c: Contact): string;',
-            'export declare function aliased(a: Aliased): string;',
-            'export declare function anonymous(o: { count: number }): string;',
-            'export declare function callback(f: (a: number, b: string) => boolean): void;',
-            'export declare function first<T>(items: T[]): T;',
-            'export declare function mapTable<T, U>(t: Table<T>, f: (t: T) => U): Table<U>;',
-            'export declare function promised(): Promise<number>;',
-            'export declare function maybe(v: string | number): string;',
-            'export declare function esnext(d: Date, m: Map<string, number>): Promise<number>;',
-            'export declare function element(e: HTMLElement): void;',
-        ].join('\n')
-        typeResolverTest.fixturePath = path.join(dir, 'functions.d.ts')
-        fs.writeFileSync(typeResolverTest.fixturePath, source)
-        return typeResolverTest.fixturePath
+        return path.join(typeResolverTest.fixtureRoot, file)
     }
 
     fn resolve(functionName:string){
-        return resolveTypes([{ requestId: functionName, sourcePath: typeResolverTest.fixture(), functionName: functionName }])[0]
+        return resolveTypes([{ requestId: functionName, sourcePath: typeResolverTest.fixture('functions.d.ts'), functionName: functionName }])[0]
+    }
+
+    fn generic(functionName:string){
+        return resolveTypes([{ requestId: functionName, sourcePath: typeResolverTest.fixture('generics.d.mts'), functionName: functionName }])[0]
+    }
+
+    fn evaluate(expression:string){
+        return new Function('AppliedType', 'FunctionType', 'ObjectType', 'Type', `return ${expression}`)(AppliedType, FunctionType, ObjectType, Type)
+    }
+
+    // The type of the first parameter of `functionName` in `generics.d.mts`.
+    fn genericParam(functionName:string){
+        return typeResolverTest.evaluate(typeResolverTest.generic(functionName).typeExpression).params[0]
     }
 
     Scenario{
@@ -103,7 +108,7 @@ instance typeResolverTest Spec{
                 '    return inner(value)',
                 '}',
             ].join('\n')
-            const sourcePath = path.join(path.dirname(typeResolverTest.fixture()), 'outer.ts')
+            const sourcePath = typeResolverTest.fixture('outer.ts')
 
             expect(() => resolveTypes([{ requestId: 'inner', sourcePath: sourcePath, sourceText: source, functionName: 'inner' }]))
                 .toThrow(/not representable/)
@@ -114,6 +119,131 @@ instance typeResolverTest Spec{
         name: 'rejects unions'
         run: (expect) => {
             expect(() => typeResolverTest.resolve('maybe')).toThrow(/Cannot resolve type "string \| number"/)
+        }
+    }
+
+    Scenario{
+        name: 'declarationModule and declarationUri read the __lvmodule__ string literal alias'
+        run: (expect) => {
+            const ts = TypeResolver.ts()
+            const order = (alias) => ts.createSourceFile('order.d.mts', `${alias}\nexport interface Order { id: number }`, ts.ScriptTarget.ESNext, true)
+                .statements.find((statement) => ts.isInterfaceDeclaration(statement))
+
+            expect(TypeResolver.declarationModule(order('export type __lvmodule__ = "a.b"'))).toBe('a.b')
+            expect(TypeResolver.declarationModule(order(''))).toBe(null)
+            expect(TypeResolver.declarationModule(order('export type __lvmodule__ = string'))).toBe(null)
+            expect(TypeResolver.declarationUri(order('export type __lvmodule__ = "@a.b"'), 'Order')).toBe('@a.b@Order')
+            expect(TypeResolver.declarationUri(order(''), 'Order')).toBe('Order')
+        }
+    }
+
+    Scenario{
+        name: 'a named type gets the URI of the module that declares it'
+        run: (expect) => {
+            const typeIn = (file, functionName) => typeResolverTest.evaluate(
+                resolveTypes([{ requestId: functionName, sourcePath: typeResolverTest.fixture(file), functionName: functionName }])[0].typeExpression
+            )
+            const one = typeIn('modules/one.d.mts', 'one')
+
+            expect(one.params[0].name).toBe('@a.b@Order')
+            expect(typeIn('modules/two.d.mts', 'two').params[0].equals(one.params[0])).toBe(true)
+            expect(one.params[1].name).toBe('@a.branch@Branch')
+            expect(one.params[1].fields.leaf.name).toBe('@a.leaf@Leaf')
+        }
+    }
+
+    Scenario{
+        name: 'a generic interface or type literal alias resolves to an applied inline head'
+        run: (expect) => {
+            const resolved = typeResolverTest.generic('box')
+            const param = typeResolverTest.genericParam
+            const boxed = ObjectType.forGeneric(['T'], (T) => ({ value: T }), { name: 'a.b@Boxed' })
+            const getter = param('getter')
+
+            expect(resolved.typeExpression).toBe(
+                'FunctionType.for(Type.undefined, AppliedType.for(ObjectType.forGeneric(["T"], ($T) => ({ "value": $T }), { name: "a.b@Box" }), Type.number))'
+            )
+            expect(resolved.typeImports).toStrictEqual(['AppliedType', 'FunctionType', 'ObjectType', 'Type'])
+            expect(param('box').fields().value).toBe(Type.number)
+            expect(param('box').label()).toBe('Box<number>')
+            expect(param('boxed').equals(AppliedType.for(boxed, Type.number))).toBe(true)
+            expect(param('boxOfBox').fields().value.fields().value).toBe(Type.number)
+            expect(getter.head.fields.get.returnType).toBe(getter.head.typeParams[0])
+            expect(getter.fields().get.returnType).toBe(Type.number)
+        }
+    }
+
+    Scenario{
+        name: 'nested generics equal a hand-built definition'
+        run: (expect) => {
+            const inner = ObjectType.forGeneric(['T'], (T) => ({ value: T }), { name: 'a.b@Inner' })
+            const middle = ObjectType.forGeneric(['T'], (T) => ({ inner: AppliedType.for(inner, T) }), { name: 'a.b@Middle' })
+            const outer = ObjectType.forGeneric(['T'], (T) => ({ all: AppliedType.for(Array, AppliedType.for(middle, T)) }), { name: 'a.b@Outer' })
+
+            expect(typeResolverTest.genericParam('outer').equals(AppliedType.for(outer, Type.string))).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'a generic function keeps its scope apart from the head\'s'
+        run: (expect) => {
+            const type = typeResolverTest.evaluate(typeResolverTest.generic('open').typeExpression)
+            const T = type.typeParams[0]
+            const head = type.params[0].head
+
+            expect(type.returnType).toBe(T)
+            expect(type.params[0].args[0]).toBe(T)
+            expect(head.typeParams[0]).not.toBe(T)
+            expect(head.fields.value).toBe(head.typeParams[0])
+            expect(type.undeclaredVariables().size).toBe(0)
+        }
+    }
+
+    Scenario{
+        name: 'other aliases, optional fields and recursion keep to what types.mjs can represent'
+        run: (expect) => {
+            const generic = typeResolverTest.generic
+
+            expect(generic('record').typeExpression).toBe('FunctionType.for(Type.undefined, ObjectType.for({  }, { name: "Record" }))')
+            expect(() => generic('partial')).toThrow(/not representable/)
+            expect(() => generic('optional')).toThrow(/not representable/)
+            expect(() => generic('tree')).toThrow(/Cannot resolve type "Tree<T>" for tree in .* - not representable in types\.mjs \(recursive interface\)/)
+            expect(() => generic('chain')).toThrow(/Cannot resolve type "Chain" for chain in .* - not representable in types\.mjs \(recursive interface\)/)
+            expect(typeResolverTest.genericParam('line').fields.from.equals(typeResolverTest.genericParam('line').fields.to)).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'a compiled @fn names an imported interface by the id in its import line'
+        run: async (expect) => {
+            const dir = typeResolverTest.extract('type-resolver-package')
+
+            // The `.d.mts` imports the interface through the package name, so TypeScript needs a real node_modules.
+            const require = createRequire(import.meta.url)
+            fs.mkdirSync(path.join(dir, 'node_modules/@probe'), { recursive: true })
+            fs.symlinkSync('../..', path.join(dir, 'node_modules/@probe/types'))
+            for (const name of ['live-elements-core', 'typescript']){
+                fs.symlinkSync(path.dirname(require.resolve(`${name}/package.json`)), path.join(dir, 'node_modules', name))
+            }
+
+            const created = compiler.createCompiler(await load())
+            expect(created.error).toBeUndefined()
+            const compiledPath = await new Promise((resolve, reject) => {
+                compiler.runCompiler(created.value, path.join(dir, 'run/user.lv'), (compilation, err) => {
+                    if (err){
+                        reject(err.error ?? err)
+                        return
+                    }
+                    const jsPath = compilation.jsPath(compilation.target)
+                    compilation.release()
+                    resolve(jsPath)
+                })
+            })
+
+            const name = /\{ name: "([^"]+)" \}/.exec(fs.readFileSync(compiledPath, 'utf8'))[1]
+            expect(name).toBe('@probe.types.shared@Session')
+            expect(ObjectType.moduleOfUri(name)).toBe('@probe.types.shared')
+            expect(ObjectType.nameOfUri(name)).toBe('Session')
         }
     }
 }

@@ -138,6 +138,20 @@ instance typeCodecTest Spec{
     }
 
     Scenario{
+        name: 'decodes a generic interface use, nested fields, unknown keys and missing arrays'
+        run: (expect) => {
+            const box = ObjectType.forGeneric(['T'], (T) => ({ value: T, all: AppliedType.for(Array, T) }), { name: '@a.b@Box' })
+            const type = AppliedType.for(box, ObjectType.for({ at: Type.for(Date) }))
+            const decoded = TypeCodec.decode({ value: { at: '1970-01-01T00:00:00.000Z', note: 'kept' }, extra: 1 }, type)
+
+            expect(decoded.value.at instanceof Date).toBe(true)
+            expect(decoded.value.note).toBe('kept')
+            expect(decoded.extra).toBe(1)
+            expect(decoded.all).toStrictEqual([])
+        }
+    }
+
+    Scenario{
         name: 'round-trips generic user classes'
         run: (expect) => {
             const { Box, Point } = typeCodecTest.fixtures()

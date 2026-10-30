@@ -131,16 +131,15 @@ export class TypeResolver {
 
         // Type parameters of the declaration being resolved, by symbol. They're emitted as the
         // `$<name>` arguments of a `FunctionType.forGeneric` builder.
-        const typeParams = new Map((declaration.typeParameters ?? []).map((tp) => [
-            checker.getSymbolAtLocation(tp.name),
-            tp.name.text,
-        ]))
+        const typeParams = TypeResolver.typeParamScope(declaration, checker)
         const context = {
             checker,
             sourcePath: path.resolve(request.sourcePath),
             functionName: request.functionName,
             typeImports,
-            typeParams,
+            // What's open on the current path, by symbol: type parameters map to their name, and named
+            // interfaces and aliases map to null.
+            scope: typeParams,
         }
         const returnType = TypeResolver.typeToRuntimeExpr(checker.getReturnTypeOfSignature(signature), context)
         const params = signature.getParameters().map((param) => {
@@ -227,6 +226,107 @@ export class TypeResolver {
         return declaration
     }
 
+    /**
+     * The LV module of a declaration: the string literal type of the top-level `__lvmodule__` alias in its file.
+     * @param {ts.Declaration} declaration
+     * @returns {string|null} null for a file with no such alias, or when the alias isn't a string literal type.
+     */
+    static declarationModule(declaration) {
+        const ts = TypeResolver.ts()
+        for (const statement of declaration.getSourceFile().statements) {
+            if (ts.isTypeAliasDeclaration(statement) && statement.name.text === '__lvmodule__') {
+                return ts.isLiteralTypeNode(statement.type) && ts.isStringLiteral(statement.type.literal)
+                    ? statement.type.literal.text
+                    : null
+            }
+        }
+        return null
+    }
+
+    /**
+     * The name of a type declared by `declaration`: `<module>@<name>`, or just `name` when its file has no `__lvmodule__`.
+     * @param {ts.Declaration} declaration
+     * @param {string} name
+     * @returns {string}
+     */
+    static declarationUri(declaration, name) {
+        const module = TypeResolver.declarationModule(declaration)
+        return module === null ? name : `${module}@${name}`
+    }
+
+    static typeParamScope(declaration, checker) {
+        return new Map((declaration.typeParameters ?? []).map((tp) => [
+            checker.getSymbolAtLocation(tp.name),
+            tp.name.text,
+        ]))
+    }
+
+    /**
+     * The declaration of a use of a generic interface or type literal alias, the kinds that have no runtime
+     * value to apply. Null for any other type.
+     */
+    static genericDeclaration(type, symbol) {
+        const ts = TypeResolver.ts()
+        if (type.aliasSymbol && type.aliasTypeArguments?.length) {
+            const alias = type.aliasSymbol.declarations?.find((declaration) =>
+                ts.isTypeAliasDeclaration(declaration) && ts.isTypeLiteralNode(declaration.type)
+            )
+            if (alias) {
+                return alias
+            }
+        }
+        if (symbol && (symbol.flags & ts.SymbolFlags.Interface) !== 0 && (symbol.flags & ts.SymbolFlags.Value) === 0) {
+            return symbol.declarations?.find((declaration) =>
+                ts.isInterfaceDeclaration(declaration) && declaration.typeParameters?.length
+            ) ?? null
+        }
+        return null
+    }
+
+    /** A context for what's inside the named type `symbol`, with its `typeParams` open, or a throw when `symbol` is already on the path. */
+    static enterNamedType(type, symbol, context, typeParams = []) {
+        const { checker, sourcePath, functionName, scope } = context
+        if (scope.has(symbol)) {
+            throw new Error(
+                `Cannot resolve type "${checker.typeToString(type)}" for ${functionName} in ${sourcePath} - not representable in types.mjs (recursive interface)`
+            )
+        }
+        return { ...context, scope: new Map([...scope, [symbol, null], ...typeParams]) }
+    }
+
+    static fieldsToRuntimeExpr(properties, context) {
+        const { checker } = context
+        return properties.map((property) => {
+            const declaration = property.valueDeclaration ?? property.declarations?.[0]
+            const propertyType = checker.getTypeOfSymbolAtLocation(property, declaration)
+            return `${JSON.stringify(property.getName())}: ${TypeResolver.typeToRuntimeExpr(propertyType, context)}`
+        })
+    }
+
+    /**
+     * `AppliedType.for(ObjectType.forGeneric(…), …args)` for a use of a generic interface or alias. The head comes
+     * from the declaration. The args resolve outside its builder, in the scope of the use.
+     */
+    static genericUseToRuntimeExpr(type, symbol, declaration, context) {
+        const { checker, typeImports } = context
+        const typeParams = TypeResolver.typeParamScope(declaration, checker)
+        const names = [...typeParams.values()]
+        const headContext = TypeResolver.enterNamedType(type, symbol, context, typeParams)
+        const fields = TypeResolver.fieldsToRuntimeExpr(
+            checker.getPropertiesOfType(checker.getDeclaredTypeOfSymbol(symbol)),
+            headContext
+        )
+        // `getTypeArguments` can add a `this` argument.
+        const typeArguments = (type.aliasSymbol === symbol ? type.aliasTypeArguments : checker.getTypeArguments(type))
+            .slice(0, names.length)
+        const args = typeArguments.map((typeArgument) => TypeResolver.typeToRuntimeExpr(typeArgument, context))
+        const name = JSON.stringify(TypeResolver.declarationUri(declaration, symbol.getName()))
+
+        typeImports.add('AppliedType')
+        typeImports.add('ObjectType')
+        return `AppliedType.for(ObjectType.forGeneric([${names.map((n) => JSON.stringify(n)).join(', ')}], (${names.map((n) => `$${n}`).join(', ')}) => ({ ${fields.join(', ')} }), { name: ${name} }), ${args.join(', ')})`
+    }
+
     static typeToRuntimeExpr(type, context) {
         const ts = TypeResolver.ts()
         const { checker, sourcePath, functionName, typeImports } = context
@@ -306,8 +406,8 @@ export class TypeResolver {
         }
 
         if (type.flags & ts.TypeFlags.TypeParameter) {
-            const name = context.typeParams?.get(type.symbol)
-            if (name === undefined) {
+            const name = context.scope.get(type.symbol)
+            if (name === undefined || name === null) {
                 throw new Error(
                     `Cannot resolve type "${checker.typeToString(type)}" for ${functionName} in ${sourcePath} - not representable in types.mjs (type parameter isn't declared by ${functionName})`
                 )
@@ -330,6 +430,16 @@ export class TypeResolver {
         const symbol = type.getSymbol() ?? type.aliasSymbol
         const typeArguments = checker.getTypeArguments(type)
 
+        const genericDeclaration = TypeResolver.genericDeclaration(type, symbol)
+        if (genericDeclaration) {
+            return TypeResolver.genericUseToRuntimeExpr(
+                type,
+                ts.isTypeAliasDeclaration(genericDeclaration) ? type.aliasSymbol : symbol,
+                genericDeclaration,
+                context
+            )
+        }
+
         if (symbol && typeArguments.length > 0) {
             if ((symbol.flags & ts.SymbolFlags.Value) === 0) {
                 throw new Error(
@@ -350,15 +460,13 @@ export class TypeResolver {
 
         const properties = type.getProperties()
         if (properties) {
-            const fields = properties.map((property) => {
-                const declaration = property.valueDeclaration ?? property.declarations?.[0]
-                const propertyType = checker.getTypeOfSymbolAtLocation(property, declaration)
-                return `${JSON.stringify(property.getName())}: ${TypeResolver.typeToRuntimeExpr(propertyType, context)}`
-            })
+            const named = type.aliasSymbol
+                ?? ((symbol?.flags & ts.SymbolFlags.Interface) !== 0 ? symbol : null)
+            const fieldsContext = named ? TypeResolver.enterNamedType(type, named, context) : context
+            const fields = TypeResolver.fieldsToRuntimeExpr(properties, fieldsContext)
 
             typeImports.add('ObjectType')
-            const name = type.aliasSymbol?.getName()
-                ?? ((symbol?.flags & ts.SymbolFlags.Interface) !== 0 ? symbol.getName() : null)
+            const name = named ? TypeResolver.declarationUri(named.declarations[0], named.getName()) : null
             const options = name ? `, { name: ${JSON.stringify(name)} }` : ''
             return `ObjectType.for({ ${fields.join(', ')} }${options})`
         }

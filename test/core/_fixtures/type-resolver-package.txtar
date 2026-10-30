@@ -1,0 +1,19 @@
+An LV package whose @fn takes an interface imported from another of its modules.
+-- package.json --
+{ "name": "@probe/types", "version": "1.0.0", "type": "module" }
+-- live.package.json --
+{ "name": "@probe/types", "version": "1.0.0" }
+-- shared/live.module.json --
+{ "name": "shared", "package": "..", "modules": ["session"] }
+-- shared/session.lv --
+interface Session {
+    userId(): number
+}
+-- run/live.module.json --
+{ "name": "run", "package": "..", "modules": ["user"] }
+-- run/user.lv --
+import @probe.types.shared
+
+@fn user(session:Session): number{
+    return session.userId()
+}

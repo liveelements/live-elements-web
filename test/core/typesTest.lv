@@ -179,4 +179,45 @@ instance typesTest Spec{
             expect(FunctionType.forGeneric(['T'], (T) => FunctionType.for(T, T)).toString()).toBe('<T>(T) => T')
         }
     }
+
+    Scenario{
+        name: 'a structural name is a URI that splits at the last @, and labels print the short name'
+        run: (expect) => {
+            const order = ObjectType.for({ id: Type.number }, { name: '@a.b@Order' })
+            const box = ObjectType.forGeneric(['T'], (T) => ({ value: T }), { name: '@a.b@Box' })
+            const applied = AppliedType.for(box, Type.number)
+
+            expect(ObjectType.nameOfUri('@a.b.c@X')).toBe('X')
+            expect(ObjectType.nameOfUri('live-x.dom@X')).toBe('X')
+            expect(ObjectType.nameOfUri('Contact')).toBe('Contact')
+            expect(ObjectType.moduleOfUri('@a.b.c@X')).toBe('@a.b.c')
+            expect(ObjectType.moduleOfUri('live-x.dom@X')).toBe('live-x.dom')
+            expect(ObjectType.moduleOfUri('Contact')).toBe(null)
+            expect(order.label()).toBe('Order')
+            expect(box.label()).toBe('Box<T>')
+            expect(applied.label()).toBe('Box<number>')
+            expect(applied.toString()).toBe('Box<number>')
+        }
+    }
+
+    Scenario{
+        name: 'the URI is part of a named type\'s identity and survives applying'
+        run: (expect) => {
+            class Person {}
+            class Student {}
+            Object.setPrototypeOf(Student.prototype, Person.prototype)
+            const build = (name) => ObjectType.forGeneric(['T'], (T) => ({ value: T }), { name: name })
+            const order = ObjectType.for({ id: Type.number }, { name: '@a.c@Order' })
+            const outer = ObjectType.forGeneric(['T'], (T) => ({ order: order, inner: AppliedType.for(build('@a.b@Inner'), T) }), { name: '@a.b@Outer' })
+            const fields = AppliedType.for(outer, Type.string).fields()
+
+            expect(order.equals(ObjectType.for({ id: Type.number }, { name: '@a.b@Order' }))).toBe(false)
+            expect(AppliedType.for(build('@a.b@Box'), Type.number).equals(AppliedType.for(build('@a.b@Box'), Type.number))).toBe(true)
+            expect(AppliedType.for(build('@a.b@Box'), Type.number).equals(AppliedType.for(build('@a.c@Box'), Type.number))).toBe(false)
+            expect(AppliedType.for(build('@a.b@Box'), Type.for(Student)).isAssignableTo(AppliedType.for(build('@a.b@Box'), Type.for(Person)))).toBe(true)
+            expect(AppliedType.for(build('@a.b@Box'), Type.for(Person)).isAssignableTo(AppliedType.for(build('@a.b@Box'), Type.for(Student)))).toBe(false)
+            expect(fields.order.name).toBe('@a.c@Order')
+            expect(fields.inner.head.name).toBe('@a.b@Inner')
+        }
+    }
 }

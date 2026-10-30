@@ -1,0 +1,65 @@
+Declaration files for the type resolver.
+
+functions.d.ts has no __lvmodule__, so its names stay plain.
+generics.d.mts is a single module, and modules/ holds declarations spread over several.
+-- functions.d.ts --
+export declare class Person { name: string }
+export declare class Table<T> { rows: T[] }
+export declare class Holder<T> { take(value: T): T }
+export interface Contact { name: string }
+export type Aliased = { name: string };
+export declare function num(): number;
+export declare function person(p: Person): Person;
+export declare function nums(xs: number[]): number[];
+export declare function table(t: Table<Contact>): void;
+export declare function contact(c: Contact): string;
+export declare function aliased(a: Aliased): string;
+export declare function anonymous(o: { count: number }): string;
+export declare function callback(f: (a: number, b: string) => boolean): void;
+export declare function first<T>(items: T[]): T;
+export declare function mapTable<T, U>(t: Table<T>, f: (t: T) => U): Table<U>;
+export declare function promised(): Promise<number>;
+export declare function maybe(v: string | number): string;
+export declare function esnext(d: Date, m: Map<string, number>): Promise<number>;
+export declare function element(e: HTMLElement): void;
+-- generics.d.mts --
+export type __lvmodule__ = "a.b"
+export interface Order { id: number }
+export interface Line { from: Order, to: Order }
+export interface Box<T> { value: T }
+export type Boxed<T> = { value: T };
+export interface Inner<T> { value: T }
+export interface Middle<T> { inner: Inner<T> }
+export interface Outer<T> { all: Middle<T>[] }
+export interface Getter<T> { get(): T }
+export interface Optional<T> { value?: T }
+export interface Tree<T> { value: T, children: Tree<T>[] }
+export interface Chain { next: Chain }
+export declare function box(b: Box<number>): void;
+export declare function boxed(b: Boxed<number>): void;
+export declare function boxOfBox(b: Box<Box<number>>): void;
+export declare function outer(o: Outer<string>): void;
+export declare function open<T>(b: Box<T>): T;
+export declare function getter(g: Getter<number>): void;
+export declare function line(l: Line): void;
+export declare function record(r: Record<string, number>): void;
+export declare function partial(p: Partial<Order>): void;
+export declare function optional(o: Optional<number>): void;
+export declare function tree(t: Tree<number>): void;
+export declare function chain(c: Chain): void;
+-- modules/leaf.d.mts --
+export type __lvmodule__ = "@a.leaf"
+export interface Leaf { id: number }
+-- modules/branch.d.mts --
+import { Leaf } from "./leaf.mjs"
+export type __lvmodule__ = "@a.branch"
+export interface Branch { leaf: Leaf }
+-- modules/one.d.mts --
+import { Branch } from "./branch.mjs"
+export type __lvmodule__ = "@a.b"
+export interface Order { id: number }
+export declare function one(o: Order, b: Branch): void;
+-- modules/two.d.mts --
+export type __lvmodule__ = "@a.b"
+export interface Order { id: number }
+export declare function two(o: Order): void;
