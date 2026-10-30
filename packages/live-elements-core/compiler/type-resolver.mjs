@@ -129,6 +129,17 @@ export class TypeResolver {
             )
         }
 
+        const declaredReturnType = checker.getReturnTypeOfSignature(signature)
+        if (
+            (ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Async) !== 0
+            && declaredReturnType.getSymbol()?.getName() !== 'Promise'
+        ) {
+            throw new Error(
+                `Async function "${request.functionName}" in ${request.sourcePath} must declare a Promise return type, `
+                + `not "${checker.typeToString(declaredReturnType)}".`
+            )
+        }
+
         // Type parameters of the declaration being resolved, by symbol. They're emitted as the
         // `$<name>` arguments of a `FunctionType.forGeneric` builder.
         const typeParams = TypeResolver.typeParamScope(declaration, checker)
