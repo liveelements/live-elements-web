@@ -35,16 +35,14 @@ export class Type{
 
     /**
      * Assignability (§3.4). These are the rules every type shares; `ObjectType`, `FunctionType` and
-     * `AppliedType` add their own when these don't accept the target. `any` is a primitive, so a
-     * source that reaches a subclass's rules is never `any`.
+     * `AppliedType` add their own when these don't accept the target. `any` is assignable to a
+     * type variable, but not to a concrete type.
      * @param {Type} target
      * @returns {boolean}
      */
     isAssignableTo(target){
         if (this === target || target === Type.any)
             return true
-        if (this === Type.any)
-            return false
         return target instanceof TypeVariable
     }
 
@@ -512,12 +510,13 @@ export class ObjectType extends Type{
  */
 export class FunctionType extends Type{
 
-    /** Keeps `params` and `typeParams` as given. */
-    constructor(returnType, params, typeParams = []){
+    /** Keeps `params`, `typeParams` and `rest` as given. */
+    constructor(returnType, params, typeParams = [], rest = false){
         super()
         this.typeParams = typeParams
         this.params = params
         this.returnType = returnType
+        this.rest = rest
     }
 
     /**
@@ -527,6 +526,24 @@ export class FunctionType extends Type{
      */
     static for(returnType, ...params){
         return new FunctionType(returnType, params)
+    }
+
+    /**
+     * Creates a signature whose final array parameter is a rest parameter.
+     * @param {Type} returnType
+     * @param {...Type} params
+     * @returns {FunctionType}
+     */
+    static forRest(returnType, ...params){
+        const last = params.at(-1)
+        if (!(last instanceof AppliedType) || !last.head.equals(Type.for(Array)))
+            throw new Error('FunctionType.forRest() requires the last parameter to be an Array type.')
+        return new FunctionType(returnType, params, [], true)
+    }
+
+    /** The element type of the final rest parameter, or `null` when this has no rest parameter. */
+    get restElementType(){
+        return this.rest ? this.params.at(-1).args[0] : null
     }
 
     /**
@@ -543,7 +560,7 @@ export class FunctionType extends Type{
         const signature = build(...variables)
         if (!(signature instanceof FunctionType) || signature.typeParams.length)
             throw new Error('FunctionType.forGeneric() expects the builder to return a non-generic FunctionType.')
-        return new FunctionType(signature.returnType, signature.params, variables)
+        return new FunctionType(signature.returnType, signature.params, variables, signature.rest)
     }
 
     /**
@@ -554,7 +571,8 @@ export class FunctionType extends Type{
             return true
         if (!(other instanceof FunctionType)
             || this.typeParams.length !== other.typeParams.length
-            || this.params.length !== other.params.length)
+            || this.params.length !== other.params.length
+            || this.rest !== other.rest)
             return false
         const theirs = other.typeParams.length
             ? TypeSpecialization.create(other.typeParams.map((v, index) => [v, this.typeParams[index]])).apply(other)
@@ -576,7 +594,9 @@ export class FunctionType extends Type{
     isAssignableTo(target){
         if (super.isAssignableTo(target))
             return true
-        if (!(target instanceof FunctionType) || this.params.length !== target.params.length)
+        if (!(target instanceof FunctionType)
+            || this.params.length !== target.params.length
+            || this.rest !== target.rest)
             return false
         return this.params.every((param, index) => target.params[index].isAssignableTo(param))
             && this.returnType.isAssignableTo(target.returnType)
@@ -587,13 +607,13 @@ export class FunctionType extends Type{
 
     toString(){
         const typeParams = this.typeParams.length ? `<${this.typeParams.map((v) => v.name).join(', ')}>` : ''
-        const ps = this.params.map((p) => p.toString()).join(', ')
+        const ps = this.params.map((p, index) => `${this.rest && index === this.params.length - 1 ? '...' : ''}${p.toString()}`).join(', ')
         return `${typeParams}(${ps}) => ${this.returnType.toString()}`
     }
 
     label(){
         const typeParams = this.typeParams.length ? `<${this.typeParams.map((v) => v.name).join(', ')}>` : ''
-        const ps = this.params.map((p) => p.label()).join(', ')
+        const ps = this.params.map((p, index) => `${this.rest && index === this.params.length - 1 ? '...' : ''}${p.label()}`).join(', ')
         return `${typeParams}(${ps}) => ${this.returnType.label()}`
     }
 
@@ -601,6 +621,8 @@ export class FunctionType extends Type{
         const data = { _: 'Function' }
         if (this.typeParams.length)
             data.typeParams = this.typeParams.map((v) => v.name)
+        if (this.rest)
+            data.rest = true
         data.params = this.params.map((type) => type.toJSON())
         data.return = this.returnType.toJSON()
         return data
@@ -621,7 +643,7 @@ export class FunctionType extends Type{
         const params = []
         for (const type of data.params ?? [])
             params.push(Type.fromJSON(type, typeLookup, signatureScopes))
-        return new FunctionType(Type.fromJSON(data.return, typeLookup, signatureScopes), params, typeParams)
+        return new FunctionType(Type.fromJSON(data.return, typeLookup, signatureScopes), params, typeParams, data.rest === true)
     }
 
     static classReferencesInJSON(data){
@@ -839,7 +861,9 @@ export class TypeSpecialization{
             const existing = entries.get(variable)
             if (!existing)
                 entries.set(variable, actual)
-            else if (!actual.isAssignableTo(existing))
+            else if (actual === Type.any)
+                entries.set(variable, actual)
+            else if (existing !== Type.any && !actual.isAssignableTo(existing))
                 conflicts.push({ variable, existing, actual })
         }
 
@@ -873,7 +897,7 @@ export class TypeSpecialization{
                 && returnType === type.returnType
                 && params.every((param, index) => param === type.params[index]))
                 return type
-            return new FunctionType(returnType, params, typeParams)
+            return new FunctionType(returnType, params, typeParams, type.rest)
         }
         if (type instanceof AppliedType){
             const head = this.apply(type.head)
@@ -922,8 +946,8 @@ export class TypeSpecialization{
      * The recursive step of `infer`: binds each variable in `declared` to the type at the same spot in
      * `actual`. It recurses into the parts that match (same-head applied types, functions with the
      * same arity, and the fields a structural type shares with `actual`) and merges what they bind:
-     * a variable bound twice keeps its first binding when the second is assignable to it, and records
-     * a conflict otherwise.
+     * a variable bound twice keeps its first binding when the second is assignable to it; `any` wins
+     * in either order, and incompatible concrete bindings record a conflict.
      * @param {Type} declared
      * @param {Type} actual
      * @returns {{ bindings: Map<TypeVariable, Type>,
@@ -931,7 +955,7 @@ export class TypeSpecialization{
      */
     static __inferRecurse(declared, actual){
         if (declared instanceof TypeVariable){
-            const unknown = actual === Type.any || actual.undeclaredVariables().size > 0
+            const unknown = actual.undeclaredVariables().size > 0
             return { bindings: new Map(unknown ? [] : [[declared, actual]]), conflicts: [] }
         }
 
@@ -941,7 +965,9 @@ export class TypeSpecialization{
                 for (let i = 0; i < declared.args.length; ++i)
                     parts.push([declared.args[i], actual.args[i]])
         } else if (declared instanceof FunctionType){
-            if (actual instanceof FunctionType && actual.params.length === declared.params.length){
+            if (actual instanceof FunctionType
+                && actual.params.length === declared.params.length
+                && actual.rest === declared.rest){
                 for (let i = 0; i < declared.params.length; ++i)
                     parts.push([declared.params[i], actual.params[i]])
                 parts.push([declared.returnType, actual.returnType])
@@ -965,7 +991,9 @@ export class TypeSpecialization{
                 const existing = bindings.get(variable)
                 if (!existing)
                     bindings.set(variable, type)
-                else if (!type.isAssignableTo(existing))
+                else if (type === Type.any)
+                    bindings.set(variable, type)
+                else if (existing !== Type.any && !type.isAssignableTo(existing))
                     conflicts.push({ variable, existing, actual: type })
             }
         }

@@ -16,7 +16,11 @@ instance typesAssignabilityTest Spec{
             expect(Type.any.isAssignableTo(Type.any)).toBe(true)
             expect(Type.any.isAssignableTo(Type.string)).toBe(false)
             expect(Type.any.isAssignableTo(Type.for(Person))).toBe(false)
+            expect(Type.any.isAssignableTo(T)).toBe(true)
             expect(Type.number.isAssignableTo(T)).toBe(true)
+            expect(AppliedType.for(Array, Type.any).isAssignableTo(AppliedType.for(Array, T))).toBe(true)
+            expect(Type.any.isAssignableTo(AppliedType.for(Array, T))).toBe(false)
+            expect(AppliedType.for(Array, Type.any).isAssignableTo(AppliedType.for(Array, Type.number))).toBe(false)
         }
     }
 
@@ -118,6 +122,8 @@ instance typesAssignabilityTest Spec{
             expect(FunctionType.for(S, P).isAssignableTo(FunctionType.for(P, S))).toBe(true)
             expect(FunctionType.for(P, S).isAssignableTo(FunctionType.for(S, P))).toBe(false)
             expect(FunctionType.for(P, P).isAssignableTo(FunctionType.for(P, P, P))).toBe(false)
+            expect(FunctionType.forRest(P, AppliedType.for(Array, P)).isAssignableTo(FunctionType.for(P, AppliedType.for(Array, P)))).toBe(false)
+            expect(FunctionType.for(P, AppliedType.for(Array, P)).isAssignableTo(FunctionType.forRest(P, AppliedType.for(Array, P)))).toBe(false)
             expect(FunctionType.for(Type.number).isAssignableTo(Type.for(Function))).toBe(false)
         }
     }

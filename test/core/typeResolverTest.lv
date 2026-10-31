@@ -99,6 +99,26 @@ instance typeResolverTest Spec{
     }
 
     Scenario{
+        name: 'resolves fixed and generic rest parameters'
+        run: (expect) => {
+            const fixed = typeResolverTest.resolve('rest')
+            const generic = typeResolverTest.resolve('genericRest')
+            const callback = typeResolverTest.resolve('restCallback')
+
+            expect(fixed.typeExpression).toBe('FunctionType.forRest(Type.undefined, Type.number, AppliedType.for(Array, Type.any))')
+            expect(typeResolverTest.evaluate(fixed.typeExpression).restElementType).toBe(Type.any)
+            expect(generic.typeExpression).toBe('FunctionType.forGeneric(["T"], ($T) => FunctionType.forRest($T, AppliedType.for(Array, $T)))')
+            expect(typeResolverTest.evaluate(generic.typeExpression).rest).toBe(true)
+            expect(callback.typeExpression).toBe('FunctionType.for(Type.undefined, FunctionType.forRest(Type.undefined, AppliedType.for(Array, Type.any)))')
+            expect(() => resolveTypes([{
+                requestId: 'badRest',
+                sourcePath: typeResolverTest.fixture('bad-rest.d.mts'),
+                functionName: 'badRest'
+            }], { strictDiagnostics: false })).toThrow(/Rest parameter "items" of "badRest".*must be an array, not "number"/)
+        }
+    }
+
+    Scenario{
         name: 'rejects type parameters the declaration does not own'
         run: (expect) => {
             const source = [

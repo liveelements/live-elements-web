@@ -83,12 +83,12 @@ instance typesSpecializationTest Spec{
             expect(spec.get(A)).toBe(Type.boolean)
             expect(spec.get(K)).toBe(Type.string)
             expect(spec.get(V)).toBe(Type.number)
-            expect(spec.get(E)).toBe(Type.for(Date))
+            expect(spec.get(E)).toBe(Type.any)
             expect(spec.apply(fn).equals(FunctionType.for(
-                Type.for(Date),
+                Type.any,
                 AppliedType.for(Array, Type.boolean),
                 AppliedType.for(Map, Type.string, Type.number),
-                ObjectType.for({ value: Type.for(Date) })
+                ObjectType.for({ value: Type.any })
             ))).toBe(true)
         }
     }
@@ -105,15 +105,32 @@ instance typesSpecializationTest Spec{
     }
 
     Scenario{
-        name: 'skips any and actuals with undeclared variables, and mismatched shapes'
+        name: 'binds any, and skips actuals with undeclared variables and mismatched shapes'
         run: (expect) => {
             const fn = FunctionType.forGeneric(['T', 'U'], (T, U) => FunctionType.for(T, U))
             const [T, U] = fn.typeParams
 
-            expect(TypeSpecialization.infer(T, Type.any).isEmpty).toBe(true)
+            expect(TypeSpecialization.infer(T, Type.any).get(T)).toBe(Type.any)
             expect(TypeSpecialization.infer(T, AppliedType.for(Array, U)).isEmpty).toBe(true)
             expect(TypeSpecialization.infer(AppliedType.for(Array, T), AppliedType.for(Set, Type.number)).isEmpty).toBe(true)
             expect(TypeSpecialization.infer(FunctionType.for(T, T), FunctionType.for(Type.number)).isEmpty).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'any wins repeated bindings in either order'
+        run: (expect) => {
+            const fn = FunctionType.forGeneric(['T'], (T) => FunctionType.for(T, T))
+            const T = fn.typeParams[0]
+            const number = TypeSpecialization.create([[T, Type.number]])
+            const any = TypeSpecialization.create([[T, Type.any]])
+
+            expect(number.merge(any).get(T)).toBe(Type.any)
+            expect(any.merge(number).get(T)).toBe(Type.any)
+            expect(TypeSpecialization.infer(fn, FunctionType.for(Type.any, Type.number)).get(T)).toBe(Type.any)
+            expect(TypeSpecialization.infer(fn, FunctionType.for(Type.number, Type.any)).get(T)).toBe(Type.any)
+            expect(() => TypeSpecialization.infer(fn, FunctionType.for(Type.number, Type.string))).toThrow(TypeSpecializationConflictError)
+            expect(() => TypeSpecialization.infer(fn, FunctionType.for(AppliedType.for(Array, Type.any), AppliedType.for(Array, Type.number)))).toThrow(TypeSpecializationConflictError)
         }
     }
 
@@ -193,6 +210,17 @@ instance typesSpecializationTest Spec{
             expect(full.equals(FunctionType.for(Type.string, Type.number))).toBe(true)
             expect(full.typeParams.length).toBe(0)
             expect(TypeSpecialization.create([[Y, Type.string]]).apply(partial).equals(full)).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'applying keeps a function rest parameter'
+        run: (expect) => {
+            const fn = FunctionType.forGeneric(['T'], (T) => FunctionType.forRest(T, AppliedType.for(Array, T)))
+            const applied = TypeSpecialization.create([[fn.typeParams[0], Type.number]]).apply(fn)
+
+            expect(applied.rest).toBe(true)
+            expect(applied.restElementType).toBe(Type.number)
         }
     }
 

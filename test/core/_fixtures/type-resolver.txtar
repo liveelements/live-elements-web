@@ -19,6 +19,9 @@ export declare function callback(f: (a: number, b: string) => boolean): void;
 export declare function first<T>(items: T[]): T;
 export declare function mapTable<T, U>(t: Table<T>, f: (t: T) => U): Table<U>;
 export declare function promised(): Promise<number>;
+export declare function rest(first: number, ...items: any[]): void;
+export declare function genericRest<T>(...items: T[]): T;
+export declare function restCallback(callback: (...items: any[]) => void): void;
 export declare function maybe(v: string | number): string;
 export declare function esnext(d: Date, m: Map<string, number>): Promise<number>;
 export declare function element(e: HTMLElement): void;
@@ -47,6 +50,8 @@ export declare function partial(p: Partial<Order>): void;
 export declare function optional(o: Optional<number>): void;
 export declare function tree(t: Tree<number>): void;
 export declare function chain(c: Chain): void;
+-- bad-rest.d.mts --
+export declare function badRest(...items: number): void;
 -- modules/leaf.d.mts --
 export type __lvmodule__ = "@a.leaf"
 export interface Leaf { id: number }

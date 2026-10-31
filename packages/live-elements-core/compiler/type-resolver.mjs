@@ -158,7 +158,17 @@ export class TypeResolver {
             return TypeResolver.typeToRuntimeExpr(paramType, context)
         })
         const typeParameterNames = [...typeParams.values()]
-        const signatureExpr = `FunctionType.for(${returnType}${params.length ? `, ${params.join(', ')}` : ''})`
+        const restDeclaration = signature.getParameters().at(-1)?.valueDeclaration
+        const isRest = !!restDeclaration?.dotDotDotToken
+        if (isRest) {
+            const restType = checker.getTypeOfSymbolAtLocation(signature.getParameters().at(-1), restDeclaration)
+            if (!checker.isArrayType(restType)) {
+                throw new Error(
+                    `Rest parameter ${JSON.stringify(signature.getParameters().at(-1).getName())} of ${JSON.stringify(request.functionName)} in ${request.sourcePath} must be an array, not ${JSON.stringify(checker.typeToString(restType))}.`
+                )
+            }
+        }
+        const signatureExpr = `${isRest ? 'FunctionType.forRest' : 'FunctionType.for'}(${returnType}${params.length ? `, ${params.join(', ')}` : ''})`
 
         return {
             requestId: request.requestId,
@@ -434,8 +444,19 @@ export class TypeResolver {
                 const declaration = param.valueDeclaration ?? param.declarations?.[0]
                 return TypeResolver.typeToRuntimeExpr(checker.getTypeOfSymbolAtLocation(param, declaration), context)
             })
+            const restParam = signature.getParameters().at(-1)
+            const restDeclaration = restParam?.valueDeclaration
+            const isRest = !!restDeclaration?.dotDotDotToken
+            if (isRest) {
+                const restType = checker.getTypeOfSymbolAtLocation(restParam, restDeclaration)
+                if (!checker.isArrayType(restType)) {
+                    throw new Error(
+                        `Rest parameter ${JSON.stringify(restParam.getName())} of ${JSON.stringify(functionName)} in ${sourcePath} must be an array, not ${JSON.stringify(checker.typeToString(restType))}.`
+                    )
+                }
+            }
             typeImports.add('FunctionType')
-            return `FunctionType.for(${returnType}${params.length ? `, ${params.join(', ')}` : ''})`
+            return `${isRest ? 'FunctionType.forRest' : 'FunctionType.for'}(${returnType}${params.length ? `, ${params.join(', ')}` : ''})`
         }
 
         const symbol = type.getSymbol() ?? type.aliasSymbol

@@ -85,6 +85,7 @@ instance typesJsonTest Spec{
         run: (expect) => {
             const plain = FunctionType.for(Type.boolean, Type.number, Type.string)
             const first = FunctionType.forGeneric(['T'], (T) => FunctionType.for(T, AppliedType.for(Array, T)))
+            const rest = FunctionType.forGeneric(['T'], (T) => FunctionType.forRest(T, AppliedType.for(Array, T)))
             const lookup = TypeLookup.fromArray([])
 
             expect(plain.toJSON()).toStrictEqual({ _: 'Function', params: ['number', 'string'], return: 'boolean' })
@@ -94,8 +95,17 @@ instance typesJsonTest Spec{
                 params: [{ _: 'Applied', head: 'Array', args: [{ _: 'Var', name: 'T' }] }],
                 return: { _: 'Var', name: 'T' }
             })
+            expect(rest.toJSON()).toStrictEqual({
+                _: 'Function',
+                typeParams: ['T'],
+                rest: true,
+                params: [{ _: 'Applied', head: 'Array', args: [{ _: 'Var', name: 'T' }] }],
+                return: { _: 'Var', name: 'T' }
+            })
             expect(Type.fromJSON(plain.toJSON(), lookup).equals(plain)).toBe(true)
             expect(Type.fromJSON(first.toJSON(), lookup).equals(first)).toBe(true)
+            expect(Type.fromJSON(rest.toJSON(), lookup).equals(rest)).toBe(true)
+            expect(Type.fromJSON({ _: 'Function', params: [], return: 'undefined' }, lookup).rest).toBe(false)
         }
     }
 

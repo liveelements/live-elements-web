@@ -47,12 +47,28 @@ instance typesTest Spec{
             expect(AppliedType.for(Array, Type.number).equals(AppliedType.for(Array, Type.string))).toBe(false)
             expect(FunctionType.for(Type.string, Type.number).equals(FunctionType.for(Type.string, Type.number))).toBe(true)
             expect(FunctionType.for(Type.string, Type.number).equals(FunctionType.for(Type.string))).toBe(false)
+            expect(FunctionType.forRest(Type.string, AppliedType.for(Array, Type.number)).equals(FunctionType.for(Type.string, AppliedType.for(Array, Type.number)))).toBe(false)
             expect(ObjectType.for({ a: Type.number, b: Type.string }).equals(ObjectType.for({ b: Type.string, a: Type.number }))).toBe(true)
             expect(ObjectType.for({ a: Type.number }).equals(ObjectType.for({ a: Type.number, b: Type.string }))).toBe(false)
             expect(ObjectType.for({ a: Type.number }, { name: 'A' }).equals(ObjectType.for({ a: Type.number }))).toBe(false)
             expect(ObjectType.for({ a: Type.number }).equals(FunctionType.for(Type.number))).toBe(false)
             expect(Type.number.equals(Type.string)).toBe(false)
             expect(Type.for(Date).equals(Type.for(Date))).toBe(true)
+        }
+    }
+
+    Scenario{
+        name: 'FunctionType.forRest requires an array and prints its marker'
+        run: (expect) => {
+            const plain = FunctionType.for(Type.string, Type.number, AppliedType.for(Array, Type.boolean))
+            const rest = FunctionType.forRest(Type.string, Type.number, AppliedType.for(Array, Type.boolean))
+
+            expect(rest.rest).toBe(true)
+            expect(rest.restElementType).toBe(Type.boolean)
+            expect(plain.restElementType).toBe(null)
+            expect(rest.toString()).toBe('(number, ...Array<boolean>) => string')
+            expect(rest.label()).toBe('(number, ...Array<boolean>) => string')
+            expect(() => FunctionType.forRest(Type.string, Type.number)).toThrow(/last parameter.*Array/)
         }
     }
 
