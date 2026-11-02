@@ -33,11 +33,11 @@ class FlowNode {
 
 export class Flow {
     static Kind = {
-        Flow: 'f',
-        Call: 'x',
-        Member: '.',
-        Ref: '@',
-        Ret: 'r'
+        Flow: '=f',
+        Call: '=x',
+        Member: '=.',
+        Ref: '=@',
+        Ret: '=r'
     }
 
     static isNode(value) {
@@ -179,16 +179,11 @@ export class Flow {
     }
 
     static nodeFromJSON(value, typeLookup = null) {
-        if ( !value )
+        if ( !value || Flow.isNode(value) )
             return value
         if (Array.isArray(value)) {
             return value.map((item) => Flow.nodeFromJSON(item, typeLookup))
         } else if ( typeof value === 'object' ){
-            if (Object.getPrototypeOf(value) === Object.prototype && value.kind == null) {
-                return Object.fromEntries(
-                    Object.entries(value).map(([key, item]) => [key, Flow.nodeFromJSON(item, typeLookup)])
-                )
-            }
             switch (value.kind) {
                 case Flow.Kind.Flow:
                     return Flow.fromJSON(value, null, typeLookup)
@@ -213,6 +208,11 @@ export class Flow {
                 case Flow.Kind.Ret:
                     return Flow.ret(Flow.nodeFromJSON(value.expr, typeLookup))
                 default:
+                    if (Object.getPrototypeOf(value) === Object.prototype) {
+                        return Object.fromEntries(
+                            Object.entries(value).map(([key, item]) => [key, Flow.nodeFromJSON(item, typeLookup)])
+                        )
+                    }
                     return value
             }
         }
@@ -221,8 +221,10 @@ export class Flow {
     }
 
     static fromJSON(json, declaredType = null, typeLookup = null) {
+        if (json instanceof Flow)
+            return json
         if (!json || typeof json !== 'object' || Array.isArray(json)) {
-            throw new Error('Flow.fromJSON() expects a serialized Flow object with kind "f"')
+            throw new Error(`Flow.fromJSON() expects a serialized Flow object with kind "${Flow.Kind.Flow}"`)
         }
         if (json.kind !== Flow.Kind.Flow) {
             throw new Error(`Flow.fromJSON() expected kind "${Flow.Kind.Flow}" but received ${JSON.stringify(json.kind)}`)
