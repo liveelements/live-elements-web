@@ -2,7 +2,8 @@ import live-web.dom
 import live-elements-web-server.view
 
 /**
- * Renders repository sections with their preview data and validated head tags.
+ * Renders repository sections and page templates with preview data and validated head tags.
+ * Invalid template edits display an error until the manifest is corrected.
  * Section classes are registered before the bundle's scoped component scan.
  * @group ViewPage
  */
@@ -33,7 +34,10 @@ component ContentPage < PageView{
     }
 
     Div{
-        children: contentPage.data.sections.map(section => {
+        children: contentPage.data.error ? [
+            H1{ T{ text: 'Invalid page template' } },
+            P{ T{ text: contentPage.data.error } }
+        ] : contentPage.data.sections.map(section => {
             const SectionComponent = ContentPage.sections[section.uri]
             return SectionComponent.(section.data, [], contentPage.data.info){}
         })

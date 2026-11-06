@@ -10,7 +10,7 @@ import lvimport from 'live-elements-core/lvimport.mjs'
 
 /**
  * Serves the content repository found from the working directory: `/` lists its sections
- * and `/sections/<slug>` renders one with its `previews.main` data and head tags.
+ * and page templates, rendered at `/sections/<slug>` and `/templates/<slug>`.
  */
 instance contentBundle Bundle{
     fn findRoot(fromDir:string){
@@ -20,6 +20,14 @@ instance contentBundle Bundle{
             if ( dir === path.dirname(dir) )
                 throw new Error('Run `lvweb serve` inside a content repository')
         }
+    }
+
+    fn sectionReference(repoDir:string, uri:any){
+        const match = typeof uri === 'string' ? uri.match(/^(.+\.lv)@([A-Za-z_$][\w$]*)$/) : null
+        if ( !match )
+            return null
+        const file = path.resolve(repoDir, match[1])
+        return { file: file, componentName: match[2], uri: `${file}@${match[2]}` }
     }
 
     fn readManifest(repoDir:string){
@@ -33,11 +41,10 @@ instance contentBundle Bundle{
         const slugs = new Set()
         const sections = []
         for ( const section of manifest.sections ){
-            const match = typeof section.uri === 'string' ? section.uri.match(/^(.+\.lv)@([A-Za-z_$][\w$]*)$/) : null
-            if ( !match )
+            const reference = contentBundle.sectionReference(repoDir, section.uri)
+            if ( !reference )
                 throw new Error(`Section '${section.name}': uri must be <file>.lv@<Name>`)
-            const file = path.resolve(repoDir, match[1])
-            const stem = match[2].replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
+            const stem = reference.componentName.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
             let slug = stem
             for ( let suffix = 2; slugs.has(slug); ++suffix )
                 slug = `${stem}-${suffix}`
@@ -46,14 +53,46 @@ instance contentBundle Bundle{
                 name: section.name,
                 description: section.description || '',
                 slug: slug,
-                uri: `${file}@${match[2]}`,
-                file: file,
-                componentName: match[2],
+                uri: reference.uri,
+                file: reference.file,
+                componentName: reference.componentName,
                 data: section.previews && section.previews.main ? section.previews.main : {},
                 headers: section.headers || []
             })
         }
-        return { sections: sections, assets: manifest.assets || [] }
+        const pageTemplates = []
+        const templateSlugs = new Set()
+        if ( manifest.pageTemplates !== undefined && !Array.isArray(manifest.pageTemplates) )
+            throw new Error('Page templates: pageTemplates must be an array')
+        for ( const [index, template] of (manifest.pageTemplates || []).entries() ){
+            if ( typeof template?.name !== 'string' || !template.name.trim() )
+                throw new Error(`Page template at index ${index}: name must be a nonempty string`)
+            if ( !Array.isArray(template.sections) || template.sections.length === 0 )
+                throw new Error(`Page template '${template.name}' at index ${index}: sections must be a nonempty list`)
+            const stem = template.name.trim().replace(/([a-z0-9])([A-Z])/g, '$1-$2')
+                .toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'template'
+            let slug = stem
+            for ( let suffix = 2; templateSlugs.has(slug); ++suffix )
+                slug = `${stem}-${suffix}`
+            templateSlugs.add(slug)
+            const entries = template.sections.map((entry, entryIndex) => {
+                const reference = contentBundle.sectionReference(repoDir, entry?.uri)
+                const section = reference && sections.find(section => section.uri === reference.uri)
+                if ( !section )
+                    throw new Error(`Page template '${template.name}', entry ${entryIndex}: uri '${entry?.uri}' is not listed in sections[]`)
+                let data = section.data
+                if ( entry.data !== undefined ){
+                    if ( entry.data === null || typeof entry.data !== 'object' || Array.isArray(entry.data) ){
+                        console.warn(`Page template '${template.name}', entry ${entryIndex}: data must be a plain object; using previews.main`)
+                    } else {
+                        data = { ...section.data, ...entry.data }
+                    }
+                }
+                return { uri: section.uri, data: data, headers: section.headers }
+            })
+            pageTemplates.push({ name: template.name, description: template.description || '', slug: slug, sections: entries })
+        }
+        return { sections: sections, pageTemplates: pageTemplates, assets: manifest.assets || [] }
     }
 
     fn headTags(repoDir:string, headerPaths:Array){
@@ -95,6 +134,28 @@ instance contentBundle Bundle{
         }
     }
 
+    fn templateData(repoDir:string, slug:string){
+        try{
+            const template = contentBundle.readManifest(repoDir).pageTemplates.find(template => template.slug === slug)
+            if ( !template )
+                throw new Error('Template was removed or renamed, restart lvweb serve')
+            return {
+                title: template.name,
+                sections: template.sections.map(section => ({ uri: section.uri, data: section.data })),
+                info: { baseUrl: '' },
+                headTags: contentBundle.headTags(repoDir, template.sections.flatMap(section => section.headers))
+            }
+        } catch ( error ){
+            return {
+                title: 'Invalid page template',
+                error: `Page template '${slug}': ${error.message}`,
+                sections: [],
+                info: { baseUrl: '' },
+                headTags: []
+            }
+        }
+    }
+
     load: async () => {
         const repoDir = contentBundle.findRoot(process.cwd())
         const manifest = contentBundle.readManifest(repoDir)
@@ -112,9 +173,14 @@ instance contentBundle Bundle{
         }
         ContentPage.use = Array.from(new Set(Object.values(ContentPage.sections)))
 
-        const indexData = { sections: manifest.sections.map(section => ({
-            name: section.name, description: section.description, href: `/sections/${section.slug}`
-        })) }
+        const indexData = {
+            sections: manifest.sections.map(section => ({
+                name: section.name, description: section.description, href: `/sections/${section.slug}`
+            })),
+            pageTemplates: manifest.pageTemplates.map(template => ({
+                name: template.name, description: template.description, href: `/templates/${template.slug}`
+            }))
+        }
         const routes = [ViewRoute{ url: '/' c: ContentIndexPage render: ViewRoute.SSR data: () => indexData }]
         for ( const section of manifest.sections ){
             routes.push(ViewRoute{
@@ -124,8 +190,16 @@ instance contentBundle Bundle{
                 data: () => contentBundle.pageData(repoDir, section.slug)
             })
         }
+        for ( const template of manifest.pageTemplates ){
+            routes.push(ViewRoute{
+                url: `/templates/${template.slug}`
+                c: ContentPage
+                render: ViewRoute.SSR
+                data: () => contentBundle.templateData(repoDir, template.slug)
+            })
+        }
         const assets = manifest.assets.map(asset => BundleDirectory{ src: path.resolve(repoDir, asset.path) output: asset.url })
         contentBundle.children = contentBundle.children.concat(routes, assets)
-        console.log(`Content repository: ${manifest.sections.length} sections. Restart lvweb serve after adding or removing sections.`)
+        console.log(`Content repository: ${manifest.sections.length} sections, ${manifest.pageTemplates.length} page templates. Restart lvweb serve after adding, removing or renaming sections or templates.`)
     }
 }

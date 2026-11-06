@@ -1,4 +1,5 @@
-A content repository with one section listed twice: once with previews and headers, once without.
+A content repository with a banner listed twice (with and without defaults) and a content row.
+The Landing Page template stacks the banner and two rows, overriding the second row's data.
 checks.json holds head entries that fail validation, plus a reordered duplicate of head.json's Link.
 
 -- live.package.json --
@@ -12,7 +13,24 @@ checks.json holds head entries that fail validation, plus a reordered duplicate 
             "headers": ["./head.json"],
             "previews": { "main": { "title": "Hello from the repository" } }
         },
-        { "name": "Plain banner", "uri": "./Banner.lv@Banner" }
+        { "name": "Plain banner", "uri": "./Banner.lv@Banner" },
+        {
+            "name": "Columns",
+            "uri": "./Columns.lv@Columns",
+            "headers": ["./columns-head.json"],
+            "previews": { "main": { "title": "Content row", "body": "Shared sample copy", "imageLeft": false } }
+        }
+    ],
+    "pageTemplates": [
+        {
+            "name": "Landing Page",
+            "description": "A banner followed by two content rows.",
+            "sections": [
+                { "uri": "Banner.lv@Banner" },
+                { "uri": "./Columns.lv@Columns" },
+                { "uri": "Columns.lv@Columns", "data": { "title": "Mirrored row", "imageLeft": true } }
+            ]
+        }
     ]
 }
 -- Banner.lv --
@@ -31,10 +49,32 @@ component Banner < Div{
 
     Content{ H1{ T{ text: banner.data.title ?? '' } } }
 }
+-- Columns.lv --
+import live-web.dom
+
+component Columns < Div{
+    id: columns
+    Object data
+
+    constructor(data:Object, _children:Array<Object>, _info:Object){
+        super()
+        this{ data = data }
+    }
+
+    classes: [columns.data.imageLeft ? 'image-left' : 'image-right']
+    H2{ T{ text: columns.data.title } }
+    P{ T{ text: columns.data.body } }
+}
 -- head.json --
 [
     { "tag": "Link", "attributes": { "rel": "stylesheet", "href": "https://fonts.example.com/font.css" } },
     { "tag": "Meta", "attributes": { "name": "description", "content": "Section previews" } }
+]
+-- columns-head.json --
+[
+    { "tag": "Meta", "attributes": { "name": "viewport", "content": "width=device-width" } },
+    { "tag": "Link", "attributes": { "href": "https://fonts.example.com/font.css", "rel": "stylesheet" } },
+    { "tag": "Meta", "attributes": { "content": "Section previews", "name": "description" } }
 ]
 -- checks.json --
 [

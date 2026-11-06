@@ -48,7 +48,7 @@ instance contentBundleTest Spec{
                 expect(() => contentBundle.findRoot(path.dirname(dir))).toThrow('Run `lvweb serve` inside a content repository')
 
                 const manifest = contentBundle.readManifest(dir)
-                expect(manifest.sections.map(section => section.slug)).toEqual(['banner', 'banner-2'])
+                expect(manifest.sections.map(section => section.slug)).toEqual(['banner', 'banner-2', 'columns'])
                 expect(manifest.sections[1].data).toEqual({})
 
                 fs.writeFileSync(path.join(dir, 'live.content.json'), JSON.stringify({ sections: [{ name: 'Broken', uri: './Banner.lv' }] }))
@@ -105,6 +105,73 @@ instance contentBundleTest Spec{
     }
 
     Scenario{
+        name: 'reads optional templates with unique slugs, shallow overrides and combined headers'
+        run: async (expect) => {
+            const contentBundle = await contentBundleTest.loadBundle()
+            const dir = contentBundleTest.extractRepository()
+            const manifestFile = path.join(dir, 'live.content.json')
+            const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+            try{
+                const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+                manifest.sections[2].previews.main.layout = { nested: 'default', retained: true }
+                manifest.pageTemplates[0].sections[2].data.layout = { nested: 'override' }
+                manifest.pageTemplates.push({ name: 'LandingPage', sections: [{ uri: 'Banner.lv@Banner' }] })
+                fs.writeFileSync(manifestFile, JSON.stringify(manifest))
+
+                const parsed = contentBundle.readManifest(dir)
+                expect(parsed.pageTemplates.map(template => template.slug)).toEqual(['landing-page', 'landing-page-2'])
+                const data = contentBundle.templateData(dir, 'landing-page')
+                expect(data.sections[2].data).toEqual({
+                    title: 'Mirrored row', body: 'Shared sample copy', imageLeft: true, layout: { nested: 'override' }
+                })
+                expect(data.headTags).toEqual([
+                    { tag: 'Link', attributes: { href: 'https://fonts.example.com/font.css', rel: 'stylesheet' } },
+                    { tag: 'Meta', attributes: { content: 'Section previews', name: 'description' } },
+                    { tag: 'Meta', attributes: { content: 'width=device-width', name: 'viewport' } }
+                ])
+
+                manifest.pageTemplates[0].sections[2].data = []
+                fs.writeFileSync(manifestFile, JSON.stringify(manifest))
+                expect(contentBundle.templateData(dir, 'landing-page').sections[2].data).toEqual(manifest.sections[2].previews.main)
+                expect(warning).toHaveBeenCalledWith(expect.stringContaining("Page template 'Landing Page', entry 2: data must be a plain object"))
+
+                delete manifest.pageTemplates
+                fs.writeFileSync(manifestFile, JSON.stringify(manifest))
+                expect(contentBundle.readManifest(dir).pageTemplates).toEqual([])
+            } finally {
+                vi.restoreAllMocks()
+                fs.rmSync(dir, { recursive: true, force: true })
+            }
+        }
+    }
+
+    Scenario{
+        name: 'rejects unknown sections, missing names and empty templates at load'
+        run: async (expect) => {
+            const contentBundle = await contentBundleTest.loadBundle()
+            const dir = contentBundleTest.extractRepository()
+            const manifestFile = path.join(dir, 'live.content.json')
+            const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+            vi.spyOn(process, 'cwd').mockReturnValue(dir)
+            try{
+                const cases = [
+                    [[{ name: 'Landing Page', sections: [{ uri: './Missing.lv@Missing' }] }], "Page template 'Landing Page', entry 0"],
+                    [[{ sections: [{ uri: './Banner.lv@Banner' }] }], 'Page template at index 0: name'],
+                    [[{ name: 'Landing Page', sections: [] }], "Page template 'Landing Page' at index 0: sections"]
+                ]
+                for ( const [templates, message] of cases ){
+                    manifest.pageTemplates = templates
+                    fs.writeFileSync(manifestFile, JSON.stringify(manifest))
+                    await expect(contentBundle.load()).rejects.toThrow(message)
+                }
+            } finally {
+                vi.restoreAllMocks()
+                fs.rmSync(dir, { recursive: true, force: true })
+            }
+        }
+    }
+
+    Scenario{
         name: 'renders a repository through WebServer.loadBundle'
         run: async (expect) => {
             const dir = contentBundleTest.extractRepository()
@@ -115,10 +182,12 @@ instance contentBundleTest Spec{
             }))
             try{
                 const routes = server._routes.viewRoutes()
-                expect(routes.map(route => route.url)).toEqual(['/', '/sections/banner', '/sections/banner-2'])
+                expect(routes.map(route => route.url)).toEqual(['/', '/sections/banner', '/sections/banner-2', '/sections/columns', '/templates/landing-page'])
 
                 const index = await server.renderRouteContent(routes[0], routes[0].data())
                 expect(index).toContain('href="/sections/banner-2"')
+                expect(index).toContain('Page templates')
+                expect(index).toContain('href="/templates/landing-page"')
 
                 const html = await server.renderRouteContent(routes[1], routes[1].data())
                 expect(html).toContain('Hello from the repository')
@@ -128,6 +197,34 @@ instance contentBundleTest Spec{
 
                 const css = server._styles.outputs.find(style => style.output === 'scoped.css').content
                 expect(css).toMatch(/\.c-content/)
+
+                const templateRoute = routes.find(route => route.url === '/templates/landing-page')
+                const templateHtml = await server.renderRouteContent(templateRoute, templateRoute.data())
+                expect(templateHtml).toMatch(/Hello from the repository[\s\S]*Content row[\s\S]*Mirrored row/)
+                expect(templateHtml.match(/Shared sample copy/g)).toHaveLength(2)
+                expect(templateHtml).toMatch(/<div class="image-right">[\s\S]*<\/div>\s*<div class="image-left">/)
+                expect(templateHtml.match(/fonts\.example\.com\/font\.css/g)).toHaveLength(1)
+
+                const manifestFile = path.join(dir, 'live.content.json')
+                const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+                manifest.pageTemplates[0].sections.reverse()
+                manifest.pageTemplates[0].sections[0].data.title = 'Edited row'
+                fs.writeFileSync(manifestFile, JSON.stringify(manifest))
+                expect(templateRoute.data().headTags[0].attributes.name).toBe('viewport')
+                const editedHtml = await server.renderRouteContent(templateRoute, templateRoute.data())
+                expect(editedHtml).toMatch(/Edited row[\s\S]*Content row[\s\S]*Hello from the repository/)
+
+                manifest.pageTemplates[0].sections[1].uri = './Missing.lv@Missing'
+                fs.writeFileSync(manifestFile, JSON.stringify(manifest))
+                const errorHtml = await server.renderRouteContent(templateRoute, templateRoute.data())
+                expect(errorHtml).toContain('Invalid page template')
+                expect(errorHtml).toContain('Landing Page')
+                expect(errorHtml).toContain('entry 1')
+
+                manifest.pageTemplates[0].sections[1].uri = './Columns.lv@Columns'
+                fs.writeFileSync(manifestFile, JSON.stringify(manifest))
+                const recoveredHtml = await server.renderRouteContent(templateRoute, templateRoute.data())
+                expect(recoveredHtml).toContain('Edited row')
             } finally {
                 vi.restoreAllMocks()
                 await server.clientBundler.dispose()

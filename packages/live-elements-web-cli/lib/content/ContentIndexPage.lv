@@ -2,7 +2,7 @@ import live-web.dom
 import live-elements-web-server.view
 
 /**
- * Lists the sections available in a content repository with preview links.
+ * Lists the sections and page templates available in a content repository with preview links.
  * @group ViewPage
  */
 component ContentIndexPage < PageView{
@@ -17,10 +17,18 @@ component ContentIndexPage < PageView{
 
     Main{
         H1{ T{ text: 'Content repository' } }
+        H2{ T{ text: 'Sections' } }
         Ul{
             children: contentIndexPage.data.sections.map(section => Li{
                 A{ href: section.href T{ text: section.name } }
                 P{ T{ text: section.description } }
+            })
+        }
+        H2{ T{ text: 'Page templates' } }
+        Ul{
+            children: contentIndexPage.data.pageTemplates.map(template => Li{
+                A{ href: template.href T{ text: template.name } }
+                P{ T{ text: template.description } }
             })
         }
     }
