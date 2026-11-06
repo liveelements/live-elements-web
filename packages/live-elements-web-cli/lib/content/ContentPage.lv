@@ -4,13 +4,19 @@ import live-elements-web-server.view
 /**
  * Renders repository sections and page templates with preview data and validated head tags.
  * Invalid template edits display an error until the manifest is corrected.
- * Section classes are registered before the bundle's scoped component scan.
+ * A repository extends it with every section in `use`, so the sections are found, scanned for
+ * scoped styles and bundled for the browser:
+ *
+ *     component RenderPage < ContentPage{
+ *         static any[] use = [TopMenu, PageFooter]
+ *     }
+ *
+ * Page data names each section by its component id, `<Meta.module>.<name>`.
  * @group ViewPage
  */
 component ContentPage < PageView{
     id: contentPage
 
-    static Object sections = ({})
     static any[] use = []
 
     constructor(data:Object){
@@ -38,7 +44,7 @@ component ContentPage < PageView{
             H1{ T{ text: 'Invalid page template' } },
             P{ T{ text: contentPage.data.error } }
         ] : contentPage.data.sections.map(section => {
-            const SectionComponent = ContentPage.sections[section.uri]
+            const SectionComponent = contentPage.constructor.use.find(c => `${c.Meta.module}.${c.name}` === section.component)
             return SectionComponent.(section.data, [], contentPage.data.info){}
         })
     }

@@ -1,22 +1,43 @@
-A content repository with a banner listed twice (with and without defaults) and a content row.
+A content repository, served by its own bundle/renderbundle.lv and RenderPage, with a styled banner listed twice (with and without defaults) and a content row.
 The Landing Page template stacks the banner and two rows, overriding the second row's data.
 checks.json holds head entries that fail validation, plus a reordered duplicate of head.json's Link.
 
+-- package.json --
+{"name":"content-bundle-test","private":true}
 -- live.package.json --
 {"name":"content-bundle-test","version":"0.1.0"}
+-- bundle/renderbundle.lv --
+import live-elements-web-server.bundle
+import live-elements-web-cli.lib.content
+
+instance bundle Bundle{
+    load: () => SectionBundle.load(bundle, RenderPage)
+}
+-- bundle/RenderPage.lv --
+import live-elements-web-cli.lib.content
+import .sections
+
+component RenderPage < ContentPage{
+    static any[] use = [Banner, Columns]
+
+    constructor(data:Object){
+        super(data)
+        this{}
+    }
+}
 -- live.content.json --
 {
     "sections": [
         {
             "name": "Banner",
-            "uri": "./Banner.lv@Banner",
+            "uri": "./sections/Banner.lv@Banner",
             "headers": ["./head.json"],
             "previews": { "main": { "title": "Hello from the repository" } }
         },
-        { "name": "Plain banner", "uri": "./Banner.lv@Banner" },
+        { "name": "Plain banner", "uri": "./sections/Banner.lv@Banner" },
         {
             "name": "Columns",
-            "uri": "./Columns.lv@Columns",
+            "uri": "./sections/Columns.lv@Columns",
             "headers": ["./columns-head.json"],
             "previews": { "main": { "title": "Content row", "body": "Shared sample copy", "imageLeft": false } }
         }
@@ -26,21 +47,23 @@ checks.json holds head entries that fail validation, plus a reordered duplicate 
             "name": "Landing Page",
             "description": "A banner followed by two content rows.",
             "sections": [
-                { "uri": "Banner.lv@Banner" },
-                { "uri": "./Columns.lv@Columns" },
-                { "uri": "Columns.lv@Columns", "data": { "title": "Mirrored row", "imageLeft": true } }
+                { "uri": "sections/Banner.lv@Banner" },
+                { "uri": "./sections/Columns.lv@Columns" },
+                { "uri": "sections/Columns.lv@Columns", "data": { "title": "Mirrored row", "imageLeft": true } }
             ]
         }
     ]
 }
--- Banner.lv --
+-- sections/Banner.lv --
 import live-web.dom
+import live-elements-web-server.style
 import live-web-view.content
 
 component Banner < Div{
     id: banner
     Object data
-    static any[] use = [Content]
+    static any[] use = [Content, ScopedStyle{ src: './banner.css' }]
+    classes: [ScopedStyle.className(Banner)]
 
     constructor(data:Object, _children:Array<Object>, _info:Object){
         super()
@@ -49,7 +72,11 @@ component Banner < Div{
 
     Content{ H1{ T{ text: banner.data.title ?? '' } } }
 }
--- Columns.lv --
+-- sections/banner.css --
+&Banner {
+    padding: 2rem;
+}
+-- sections/Columns.lv --
 import live-web.dom
 
 component Columns < Div{
