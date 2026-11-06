@@ -1,0 +1,139 @@
+import live-testspec
+
+import fs from 'node:fs'
+import path from 'node:path'
+import process from 'node:process'
+import { fileURLToPath } from 'node:url'
+import { vi } from 'vitest'
+
+import lvimport from 'live-elements-core/lvimport.mjs'
+import BundleData from 'live-elements-web-server/lib/bundle-data.mjs'
+import Txtar from 'live-elements-web-server/lib/core/txtar.mjs'
+import PackagePath from 'live-elements-web-server/lib/package-path.cjs'
+import StyleChainProcessor from 'live-elements-web-server/lib/style-chain-processor.mjs'
+import WebServer from 'live-elements-web-server/lib/web-server.mjs'
+
+instance contentBundleTest Spec{
+    describe: 'content bundle'
+
+    // Specs run from build/, which has no package.json: the nearest one above is this package's.
+    fn packageRoot(){
+        return path.dirname(PackagePath.findPackageJson(path.dirname(fileURLToPath(import.meta.url))))
+    }
+
+    fn bundleFile(){
+        return path.join(contentBundleTest.packageRoot(), 'templates/bundles/content/content.lv')
+    }
+
+    async fn loadBundle(){
+        return (await lvimport(contentBundleTest.bundleFile())).contentBundle
+    }
+
+    // Extracts `_fixtures/content-repository.txtar` inside this package, so the section's imports resolve.
+    fn extractRepository(){
+        const dir = fs.mkdtempSync(path.join(contentBundleTest.packageRoot(), 'test/.content-repository-'))
+        Txtar.parseFile(path.join(contentBundleTest.packageRoot(), 'test/_fixtures/content-repository.txtar')).extract(dir)
+        return dir
+    }
+
+    Scenario{
+        name: 'finds the repository and reads its manifest with defaults and collision-free slugs'
+        run: async (expect) => {
+            const contentBundle = await contentBundleTest.loadBundle()
+            const dir = contentBundleTest.extractRepository()
+            try{
+                const nested = path.join(dir, 'sections/deeper')
+                fs.mkdirSync(nested, { recursive: true })
+                expect(contentBundle.findRoot(nested)).toBe(dir)
+                expect(() => contentBundle.findRoot(path.dirname(dir))).toThrow('Run `lvweb serve` inside a content repository')
+
+                const manifest = contentBundle.readManifest(dir)
+                expect(manifest.sections.map(section => section.slug)).toEqual(['banner', 'banner-2'])
+                expect(manifest.sections[1].data).toEqual({})
+
+                fs.writeFileSync(path.join(dir, 'live.content.json'), JSON.stringify({ sections: [{ name: 'Broken', uri: './Banner.lv' }] }))
+                expect(() => contentBundle.readManifest(dir)).toThrow("Section 'Broken': uri must be")
+                fs.writeFileSync(path.join(dir, 'live.content.json'), '{broken')
+                expect(() => contentBundle.readManifest(dir)).toThrow('Cannot read content manifest')
+            } finally {
+                fs.rmSync(dir, { recursive: true, force: true })
+            }
+        }
+    }
+
+    Scenario{
+        name: 'names the section when its file is missing or lacks the component'
+        run: async (expect) => {
+            const contentBundle = await contentBundleTest.loadBundle()
+            const dir = contentBundleTest.extractRepository()
+            vi.spyOn(process, 'cwd').mockReturnValue(dir)
+            const cases = [
+                ['./Missing.lv@Banner', 'section file does not exist'],
+                ['./Banner.lv@Missing', "does not export component 'Missing'"]
+            ]
+            try{
+                for ( const testCase of cases ){
+                    fs.writeFileSync(path.join(dir, 'live.content.json'), JSON.stringify({ sections: [{ name: 'Broken section', uri: testCase[0] }] }))
+                    await expect(contentBundle.load()).rejects.toThrow(`Section 'Broken section'`)
+                    await expect(contentBundle.load()).rejects.toThrow(testCase[1])
+                }
+            } finally {
+                vi.restoreAllMocks()
+                fs.rmSync(dir, { recursive: true, force: true })
+            }
+        }
+    }
+
+    Scenario{
+        name: 'reads head tags per request, validating and deduplicating them'
+        run: async (expect) => {
+            const contentBundle = await contentBundleTest.loadBundle()
+            const dir = contentBundleTest.extractRepository()
+            const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+            try{
+                expect(contentBundle.headTags(dir, ['./head.json', './checks.json'])).toHaveLength(2)
+                expect(warning).toHaveBeenCalledTimes(3)
+                expect(warning.mock.calls[0][0]).toContain('checks.json, entry 1')
+
+                fs.writeFileSync(path.join(dir, 'head.json'), JSON.stringify([{ tag: 'Meta', attributes: { content: 'Edited' } }]))
+                expect(contentBundle.pageData(dir, 'banner').headTags[0].attributes.content).toBe('Edited')
+            } finally {
+                vi.restoreAllMocks()
+                fs.rmSync(dir, { recursive: true, force: true })
+            }
+        }
+    }
+
+    Scenario{
+        name: 'renders a repository through WebServer.loadBundle'
+        run: async (expect) => {
+            const dir = contentBundleTest.extractRepository()
+            vi.spyOn(process, 'cwd').mockReturnValue(dir)
+            await WebServer.Init.run()
+            const server = await WebServer.loadBundle(await BundleData.load(contentBundleTest.bundleFile()), new WebServer.Configuration({
+                useSocket: false, renderMode: WebServer.RenderMode.Production
+            }))
+            try{
+                const routes = server._routes.viewRoutes()
+                expect(routes.map(route => route.url)).toEqual(['/', '/sections/banner', '/sections/banner-2'])
+
+                const index = await server.renderRouteContent(routes[0], routes[0].data())
+                expect(index).toContain('href="/sections/banner-2"')
+
+                const html = await server.renderRouteContent(routes[1], routes[1].data())
+                expect(html).toContain('Hello from the repository')
+                expect(html).toContain('class="c-content"')
+                expect(html).toMatch(/<head>[\s\S]*fonts.example.com[\s\S]*<\/head>/)
+                expect(html).toMatch(/<link[^>]*href="\/styles\/scoped.css"/)
+
+                const css = server._styles.outputs.find(style => style.output === 'scoped.css').content
+                expect(css).toMatch(/\.c-content/)
+            } finally {
+                vi.restoreAllMocks()
+                await server.clientBundler.dispose()
+                StyleChainProcessor.terminateWorkers()
+                fs.rmSync(dir, { recursive: true, force: true })
+            }
+        }
+    }
+}

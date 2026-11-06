@@ -1,0 +1,27 @@
+import live-web.dom
+import live-elements-web-server.view
+
+/**
+ * Lists the sections available in a content repository with preview links.
+ * @group ViewPage
+ */
+component ContentIndexPage < PageView{
+    id: contentIndexPage
+
+    constructor(data:Object){
+        super()
+        this{ data = data }
+    }
+
+    head: PageProperties{ title: 'Content repository' }
+
+    Main{
+        H1{ T{ text: 'Content repository' } }
+        Ul{
+            children: contentIndexPage.data.sections.map(section => Li{
+                A{ href: section.href T{ text: section.name } }
+                P{ T{ text: section.description } }
+            })
+        }
+    }
+}

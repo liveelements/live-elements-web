@@ -1,0 +1,131 @@
+import live-elements-web-server.bundle
+import live-elements-web-server.bundle.assets
+import live-elements-web-server.router
+import .lib.content
+
+import fs from 'node:fs'
+import path from 'node:path'
+import process from 'node:process'
+import lvimport from 'live-elements-core/lvimport.mjs'
+
+/**
+ * Serves the content repository found from the working directory: `/` lists its sections
+ * and `/sections/<slug>` renders one with its `previews.main` data and head tags.
+ */
+instance contentBundle Bundle{
+    fn findRoot(fromDir:string){
+        for ( let dir = path.resolve(fromDir); ; dir = path.dirname(dir) ){
+            if ( fs.existsSync(path.join(dir, 'live.content.json')) )
+                return dir
+            if ( dir === path.dirname(dir) )
+                throw new Error('Run `lvweb serve` inside a content repository')
+        }
+    }
+
+    fn readManifest(repoDir:string){
+        const manifestFile = path.join(repoDir, 'live.content.json')
+        let manifest
+        try{
+            manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+        } catch ( error ){
+            throw new Error(`Cannot read content manifest ${manifestFile}: ${error.message}`)
+        }
+        const slugs = new Set()
+        const sections = []
+        for ( const section of manifest.sections ){
+            const match = typeof section.uri === 'string' ? section.uri.match(/^(.+\.lv)@([A-Za-z_$][\w$]*)$/) : null
+            if ( !match )
+                throw new Error(`Section '${section.name}': uri must be <file>.lv@<Name>`)
+            const file = path.resolve(repoDir, match[1])
+            const stem = match[2].replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase()
+            let slug = stem
+            for ( let suffix = 2; slugs.has(slug); ++suffix )
+                slug = `${stem}-${suffix}`
+            slugs.add(slug)
+            sections.push({
+                name: section.name,
+                description: section.description || '',
+                slug: slug,
+                uri: `${file}@${match[2]}`,
+                file: file,
+                componentName: match[2],
+                data: section.previews && section.previews.main ? section.previews.main : {},
+                headers: section.headers || []
+            })
+        }
+        return { sections: sections, assets: manifest.assets || [] }
+    }
+
+    fn headTags(repoDir:string, headerPaths:Array){
+        const tags = new Map()
+        for ( const headerPath of new Set(headerPaths) ){
+            const file = path.resolve(repoDir, headerPath)
+            let entries
+            try{
+                entries = JSON.parse(fs.readFileSync(file, 'utf8'))
+            } catch ( error ){
+                console.warn(`Headers ${file}: ${error.message}`)
+                continue
+            }
+            for ( let i = 0; i < entries.length; ++i ){
+                const entry = entries[i]
+                const attributes = entry ? entry.attributes : null
+                const isFlat = attributes && typeof attributes === 'object' && !Array.isArray(attributes)
+                    && Object.values(attributes).every(value => ['string', 'number', 'boolean'].includes(typeof value))
+                if ( !isFlat || (entry.tag !== 'Link' && entry.tag !== 'Meta') ){
+                    console.warn(`Headers ${file}, entry ${i}: expected Link or Meta with flat string, number or boolean attributes`)
+                    continue
+                }
+                const sorted = Object.fromEntries(Object.entries(attributes).sort((a, b) => a[0].localeCompare(b[0])))
+                tags.set(JSON.stringify([entry.tag, sorted]), { tag: entry.tag, attributes: sorted })
+            }
+        }
+        return Array.from(tags.values())
+    }
+
+    fn pageData(repoDir:string, slug:string){
+        const section = contentBundle.readManifest(repoDir).sections.find(section => section.slug === slug)
+        if ( !section )
+            throw new Error(`Section '${slug}' was removed, restart lvweb serve`)
+        return {
+            title: section.name,
+            sections: [{ uri: section.uri, data: section.data }],
+            info: { baseUrl: '' },
+            headTags: contentBundle.headTags(repoDir, section.headers)
+        }
+    }
+
+    load: async () => {
+        const repoDir = contentBundle.findRoot(process.cwd())
+        const manifest = contentBundle.readManifest(repoDir)
+        for ( const section of manifest.sections ){
+            try{
+                if ( !fs.existsSync(section.file) )
+                    throw new Error(`section file does not exist: ${section.file}`)
+                const sectionClass = (await lvimport(section.file))[section.componentName]
+                if ( typeof sectionClass !== 'function' )
+                    throw new Error(`file does not export component '${section.componentName}'`)
+                ContentPage.sections[section.uri] = sectionClass
+            } catch ( error ){
+                throw new Error(`Section '${section.name}' (${section.uri}): ${error.message}`)
+            }
+        }
+        ContentPage.use = Array.from(new Set(Object.values(ContentPage.sections)))
+
+        const indexData = { sections: manifest.sections.map(section => ({
+            name: section.name, description: section.description, href: `/sections/${section.slug}`
+        })) }
+        const routes = [ViewRoute{ url: '/' c: ContentIndexPage render: ViewRoute.SSR data: () => indexData }]
+        for ( const section of manifest.sections ){
+            routes.push(ViewRoute{
+                url: `/sections/${section.slug}`
+                c: ContentPage
+                render: ViewRoute.SSR
+                data: () => contentBundle.pageData(repoDir, section.slug)
+            })
+        }
+        const assets = manifest.assets.map(asset => BundleDirectory{ src: path.resolve(repoDir, asset.path) output: asset.url })
+        contentBundle.children = contentBundle.children.concat(routes, assets)
+        console.log(`Content repository: ${manifest.sections.length} sections. Restart lvweb serve after adding or removing sections.`)
+    }
+}

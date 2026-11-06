@@ -1,0 +1,41 @@
+import live-web.dom
+import live-elements-web-server.view
+
+/**
+ * Renders repository sections with their preview data and validated head tags.
+ * Section classes are registered before the bundle's scoped component scan.
+ * @group ViewPage
+ */
+component ContentPage < PageView{
+    id: contentPage
+
+    static Object sections = ({})
+    static any[] use = []
+
+    constructor(data:Object){
+        super()
+        this{ data = data }
+    }
+
+    static fn headElements(tags:Array<Object>){
+        return tags.map(entry => {
+            const element = entry.tag === 'Link' ? Link{} : Meta{}
+            for (const [name, value] of Object.entries(entry.attributes)){
+                element.setOwnAttribute(name, value)
+            }
+            return element
+        })
+    }
+
+    head: PageProperties{
+        title: contentPage.data.title
+        children: ContentPage.headElements(contentPage.data.headTags)
+    }
+
+    Div{
+        children: contentPage.data.sections.map(section => {
+            const SectionComponent = ContentPage.sections[section.uri]
+            return SectionComponent.(section.data, [], contentPage.data.info){}
+        })
+    }
+}

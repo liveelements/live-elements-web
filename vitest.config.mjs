@@ -4,6 +4,6 @@ export default {
     plugins: [liveElements()],
     test: {
         environment: 'node',
-        include: ['test/core/*.lv']
+        include: ['test/core/*.lv', 'packages/live-elements-web-cli/test/*Test.lv']
     }
 }

@@ -44,6 +44,10 @@ async function run(){
         console.log("Compiled at: " + templatesResult)
         const bundlesDemoResult = await compileModule(compiler, compilerOptions, path.resolve(__dirname + '/../templates/bundles/demo'))
         console.log("Compiled at: " + bundlesDemoResult)
+        const contentPagesResult = await compileModule(compiler, compilerOptions, path.resolve(__dirname + '/../lib/content'))
+        console.log("Compiled at: " + contentPagesResult)
+        const contentBundleResult = await compileModule(compiler, compilerOptions, path.resolve(__dirname + '/../templates/bundles/content'))
+        console.log("Compiled at: " + contentBundleResult)
 
         let livePackageFile = path.resolve(__dirname + '/../live.package.json')
         let contents = fs.readFileSync(livePackageFile)

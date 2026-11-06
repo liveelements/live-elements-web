@@ -184,6 +184,16 @@ export class ServerViewRoute extends ServerRoute{
 
         const clientBehaviorEvents = path.join(currentDir, '../client/client-behavior-events.mjs')
 
+        if ( scopedStyleLinks ){
+            scopedStyleLinks.forEach(href => {
+                const link = pageDOM.window.document.createElement('link')
+                link.rel = 'stylesheet'
+                link.type = 'text/css'
+                link.href = href
+                pageDOM.window.document.head.appendChild(link)
+            })
+        }
+
         if ( behaviors.length ){
             ServerRenderer.assignBehaviorsId(0, behaviors)
             ServerRenderer.assignBehaviorsToDom(behaviors)
@@ -222,16 +232,6 @@ export class ServerViewRoute extends ServerRoute{
            
                 scripts.forEach(script => document.body.appendChild(script))
                 
-                if ( scopedStyleLinks ){
-                    scopedStyleLinks.forEach(sl => {
-                        var link = document.createElement('link');
-                        link.rel = 'stylesheet'
-                        link.type = 'text/css'
-                        link.href = sl
-                        document.head.appendChild(link)
-                    })
-                }
-        
                 const content = domEmulator.serializeDOM(pageDOM)
                 return new ValueWithReport(content, behaviorReport)
             } catch ( error ){

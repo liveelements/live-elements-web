@@ -1,0 +1,45 @@
+A content repository with one section listed twice: once with previews and headers, once without.
+checks.json holds head entries that fail validation, plus a reordered duplicate of head.json's Link.
+
+-- live.package.json --
+{"name":"content-bundle-test","version":"0.1.0"}
+-- live.content.json --
+{
+    "sections": [
+        {
+            "name": "Banner",
+            "uri": "./Banner.lv@Banner",
+            "headers": ["./head.json"],
+            "previews": { "main": { "title": "Hello from the repository" } }
+        },
+        { "name": "Plain banner", "uri": "./Banner.lv@Banner" }
+    ]
+}
+-- Banner.lv --
+import live-web.dom
+import live-web-view.content
+
+component Banner < Div{
+    id: banner
+    Object data
+    static any[] use = [Content]
+
+    constructor(data:Object, _children:Array<Object>, _info:Object){
+        super()
+        this{ data = data }
+    }
+
+    Content{ H1{ T{ text: banner.data.title ?? '' } } }
+}
+-- head.json --
+[
+    { "tag": "Link", "attributes": { "rel": "stylesheet", "href": "https://fonts.example.com/font.css" } },
+    { "tag": "Meta", "attributes": { "name": "description", "content": "Section previews" } }
+]
+-- checks.json --
+[
+    { "tag": "Link", "attributes": { "href": "https://fonts.example.com/font.css", "rel": "stylesheet" } },
+    { "tag": "Script", "attributes": { "src": "/script.js" } },
+    { "tag": "Link", "attributes": { "nested": {} } },
+    null
+]
