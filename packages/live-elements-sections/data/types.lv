@@ -1,0 +1,24 @@
+/**
+ * An image URL or site-relative path and its alternative text (which may be empty).
+ */
+interface Image {
+    src: string
+    alt: string
+}
+
+/**
+ * One block of rich text: `type` names the block kind (`paragraph`, `header`, `list`, `plainmarker`), and `data` holds
+ * its content in that kind's shape.
+ */
+interface TextBlock {
+    type: string
+    data: any
+}
+
+/**
+ * Rich text as a list of blocks, in the EditorJS output format. Other EditorJS keys (`time`, `version`, a block's `id`)
+ * are allowed and ignored.
+ */
+interface TextBlocks {
+    blocks: TextBlock[]
+}

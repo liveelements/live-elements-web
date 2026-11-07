@@ -1,0 +1,18 @@
+{
+    "name": "live-elements-sections",
+    "version": "0.1.15",
+    "description": "Shared data types and rich text rendering for Live Elements sections.",
+    "type": "module",
+    "files": [
+        "client.package.json",
+        "live.package.json",
+        "data/",
+        "view/"
+    ],
+    "author": "Dinu SV",
+    "license": "MIT",
+    "dependencies": {
+        "live-elements-core": "^0.1.15",
+        "live-web": "^0.1.15"
+    }
+}

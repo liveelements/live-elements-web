@@ -1,0 +1,104 @@
+import live-web.dom
+import .data
+
+/**
+ * Renders EditorJS rich text as Live Elements children on the server or in the browser.
+ */
+component TextBlocksRenderer{
+    /** The blocks as elements: an array, empty for null or a value without blocks. */
+    static fn render(textBlocks:TextBlocks, domWindow:Object){
+        if (!textBlocks || !textBlocks.blocks){
+            return []
+        }
+
+        const children = []
+        textBlocks.blocks.forEach(block => {
+            switch (block.type){
+                case 'header':
+                    switch (block.data.level){
+                        case 1: children.push(H1{ children: TextBlocksRenderer.renderInline(block.data.text, domWindow) }); break;
+                        case 2: children.push(H2{ children: TextBlocksRenderer.renderInline(block.data.text, domWindow) }); break;
+                        case 3: children.push(H3{ children: TextBlocksRenderer.renderInline(block.data.text, domWindow) }); break;
+                        case 4: children.push(H4{ children: TextBlocksRenderer.renderInline(block.data.text, domWindow) }); break;
+                        case 5: children.push(H5{ children: TextBlocksRenderer.renderInline(block.data.text, domWindow) }); break;
+                        case 6: children.push(H6{ children: TextBlocksRenderer.renderInline(block.data.text, domWindow) }); break;
+                    }
+                    break
+                case 'paragraph':
+                    children.push(P{ children: TextBlocksRenderer.renderInline(block.data.text, domWindow) })
+                    break
+                case 'list':
+                    children.push(TextBlocksRenderer.renderList(block.data, block.data.style, block.data.meta, domWindow))
+                    break
+                case 'plainmarker':
+                    children.push(T{ text: block.data.text })
+                    break
+                default:
+                    console.warn(`Unsupported block type: ${block.type}`)
+            }
+        })
+        return children
+    }
+
+    /** Parses the supported inline HTML using an injected DOM window or the browser window. */
+    static fn renderInline(html:string, domWindow:Object){
+        const windowView = domWindow ? domWindow : (typeof window !== 'undefined') ? window : undefined
+        const parser = new windowView.DOMParser()
+        const doc = parser.parseFromString(`<html><body>${html}</body></html>`, 'text/html')
+        const hierarchy = TextBlocksRenderer.renderInlineNode(doc.body, domWindow)
+        return hierarchy.children || []
+    }
+
+    /** Renders ordered or unordered lists, retaining nested items and counter classes. */
+    static fn renderList(listData:Object, listType:string, listMeta:Object, domWindow:Object){
+        const list = listType === 'ordered' ? Ol{} : Ul{}
+        list.classes = listMeta && listMeta.counterType ? [`counter-${listMeta.counterType}`] : []
+        listData.items.forEach(item => {
+            const listItem = Li{
+                children: TextBlocksRenderer.renderInline(item.content ? item.content : item, domWindow)
+            }
+            if (item.items && item.items.length){
+                listItem.children.push(TextBlocksRenderer.renderList(item, listType, listMeta, domWindow))
+            }
+            list.children.push(listItem)
+        })
+        return list
+    }
+
+    /** Converts parsed text and supported inline tags; unsupported tags throw. */
+    static fn renderInlineNode(node:Object, domWindow:Object){
+        if (!node){
+            return null
+        }
+
+        const windowView = domWindow ? domWindow : (typeof window !== 'undefined') ? window : undefined
+        if (node.nodeType === windowView.Node.TEXT_NODE){
+            return T{ text: node.textContent }
+        }
+
+        if (node.nodeType === windowView.Node.ELEMENT_NODE){
+            const tagName = node.tagName.toLowerCase()
+            let element = null
+            switch (tagName){
+                case 'b': element = B{}; break;
+                case 'i': element = I{}; break;
+                case 'u': element = U{}; break;
+                case 'br': element = Br{}; break;
+                case 'a': element = A{ href: node.href }; break;
+                case 'body': element = Div{}; break;
+                default:
+                    throw new Error(`Unsupported inline tag: ${tagName}`)
+            }
+
+            node.childNodes.forEach(childNode => {
+                const childElement = TextBlocksRenderer.renderInlineNode(childNode, domWindow)
+                if (childElement){
+                    element.children.push(childElement)
+                }
+            })
+            return element
+        }
+
+        return null
+    }
+}
