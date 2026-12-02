@@ -1,5 +1,5 @@
 import ComponentRegistry from "./component-registry.mjs"
-import ScopedAssignmentControl from './scoped-assignment-control.mjs'
+import {ScopedAssignmentControl} from '../shared/scoped-assignment-control.mjs'
 import path from 'path'
 
 class BehaviorReport{

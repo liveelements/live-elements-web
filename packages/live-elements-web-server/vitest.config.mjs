@@ -34,6 +34,13 @@ export default defineConfig({
                     include: includeFor('bundler'),
                     testTimeout: 20000
                 }
+            },
+            {
+                extends: true,
+                test: {
+                    name: 'style',
+                    include: includeFor('style')
+                }
             }
         ]
     }

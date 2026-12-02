@@ -1,7 +1,7 @@
 import live-elements-web-server.page.index
 import LvDOMEmulator from 'live-elements-web-server/lib/lvdomemulator.mjs'
 import ClientBundler from 'live-elements-web-server/lib/bundler/client-bundler.mjs'
-import ScopedAssignmentControl from 'live-elements-web-server/lib/scoped-assignment-control.mjs'
+import { ScopedAssignmentControl } from 'live-elements-web-server/shared/scoped-assignment-control.mjs'
 import ScopedComponentPaths from 'live-elements-web-server/lib/scoped-component-paths.mjs'
 import StyleContainer from 'live-elements-web-server/lib/style-container.mjs'
 import {ScopedComponentCollection} from 'live-elements-web-server/shared/scoped-component-collection.mjs'

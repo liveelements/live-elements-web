@@ -128,7 +128,8 @@ component CodeEditorView < Div{
 
         const theme = colorScheme === 'dark' ? this.themes.dark : this.themes.light
 
-        const languageToLoad = this.config && this.config.language ? CodeEditorView.languages[this.config.language] : CodeEditorView.languages['javascript']
+        const language = this.config && this.config.language ? this.config.language : 'javascript'
+        const languageToLoad = typeof language === 'function' ? language : CodeEditorView.languages[language]
 
         const extensions = [basicSetup, languageToLoad(), this._theme.of(theme), indentUnit.of('  ')]
 

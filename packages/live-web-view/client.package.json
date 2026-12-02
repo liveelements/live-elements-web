@@ -1,6 +1,7 @@
 {
   "exports": [
     "build/**/*.{mjs,js}",
-    "!build/style/**"
+    "!build/style/**",
+    "!build/docs/**"
   ]
 }

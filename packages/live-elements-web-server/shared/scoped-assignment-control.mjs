@@ -1,6 +1,6 @@
-import {ScopedComponent} from '../shared/scoped-component.mjs'
+import {ScopedComponent} from './scoped-component.mjs'
 
-export default class ScopedAssignmentControl{
+export class ScopedAssignmentControl{
 
     constructor(){
         this._assignments = {}
@@ -32,7 +32,15 @@ export default class ScopedAssignmentControl{
         return result
     }
 
-    styleLinks(scopedStyles){
+    /**
+     * Stylesheets to link into a view's page. A view that declares no styles (no `use` of its own,
+     * no scoped stylesheet, and no styled parent) gets none, so it doesn't load the bundle's styles.
+     * @param scopedStyles The scoped components to link styles for.
+     * @param viewsc The view's scoped component, when linking for a single view.
+     */
+    styleLinks(scopedStyles, viewsc){
+        if ( viewsc && !viewsc.use.length && !viewsc.styles.length && !viewsc.inherits )
+            return []
         return scopedStyles._components.length ? ['/styles/scoped.css'] : []
     }
 

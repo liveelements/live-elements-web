@@ -18,7 +18,7 @@ import chalk from 'chalk'
 import { ServerApiRoute, ServerMiddlewareRoute, ServerViewRoute } from './routes.mjs'
 import { VirtualScript } from './scripts.mjs'
 import ComponentRegistry from './component-registry.mjs'
-import ScopedAssignmentControl from './scoped-assignment-control.mjs'
+import {ScopedAssignmentControl} from '../shared/scoped-assignment-control.mjs'
 import {ScopedAssignment} from '../shared/scoped-assignment.mjs'
 import ScopedComponentPaths from './scoped-component-paths.mjs'
 import {ScopedComponentCollection} from '../shared/scoped-component-collection.mjs'
@@ -299,7 +299,7 @@ export default class WebServer extends EventEmitter{
         const viewAssignmentStructure = this._scopedAssignmentControl.updateAssignmentStructure(viewStyles, viewsc)
         const viewAssignments = {
             scopedStyles: viewAssignmentStructure,
-            scopedStyleLinks: this._scopedAssignmentControl.styleLinks(viewStyles),
+            scopedStyleLinks: this._scopedAssignmentControl.styleLinks(viewStyles, viewsc),
             scopedStyleAssertionSupport: this._serverSocket && this.config.runMode === WebServer.RunMode.Development
         }
 
@@ -596,7 +596,7 @@ export default class WebServer extends EventEmitter{
         const viewStyles = this._scopedStyles.componentsForView(viewsc)
         ScopedAssignment.populateViewComponent(ScopedAssignmentControl.extractAssignmentMap(viewStyles), route.c)
 
-        const scopedStyleLinks = this._scopedAssignmentControl.styleLinks(viewStyles)
+        const scopedStyleLinks = this._scopedAssignmentControl.styleLinks(viewStyles, viewsc)
 
         const renderResult = await ServerViewRoute.createRender(
             route, 
